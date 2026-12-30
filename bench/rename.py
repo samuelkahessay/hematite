@@ -8,6 +8,7 @@ already open, with its links loaded. After every rename the notes on disk are co
 link to the old name, and as many must link to the new one. Run setup.py first.
 """
 import json
+import os
 import pathlib
 import statistics
 import subprocess
@@ -44,6 +45,7 @@ def main():
     here = pathlib.Path(work).resolve()
     program = pathlib.Path(hematite) / "Contents" / "MacOS" / "hematite"
     ours, theirs = (here / notes / name / "notes" for name in ("Hematite", "Obsidian"))
+    env = dict(os.environ, HOME=str(ours.parent / "home"))
     count = len(linking(ours, "Hub"))
     names = ["Hub"] + [f"Hub {i}" for i in range(1, int(runs))] + ["Hub"]
     settings = theirs / ".obsidian" / "app.json"
@@ -54,7 +56,7 @@ def main():
     try:
         for old, new in zip(names, names[1:]):
             began = time.time()
-            done = subprocess.run([program, "move", str(ours), f"{old}.md", f"{new}.md"], capture_output=True, text=True)
+            done = subprocess.run([program, "move", str(ours), f"{old}.md", f"{new}.md"], capture_output=True, text=True, env=env)
             ended = time.time()
             if done.returncode:
                 sys.exit(f"ours: {done.stderr.strip()}")
