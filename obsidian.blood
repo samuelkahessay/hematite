@@ -1,0 +1,1126 @@
+/// Reads Obsidian theme settings and CSS variables from a vault's `.obsidian` folder.
+///
+/// Only colours are taken: no fonts, layout, snippets, or external resources.
+/// Never writes inside `.obsidian`. Every file read is size-bounded and kept inside the vault.
+namespace hematite.obsidian
+
+pub const MAX_JSON_BYTES: u64 = 262_144
+pub const MAX_CSS_BYTES: u64 = 4_194_304
+priv const MAX_THEMES: u64 = 200
+priv const MAX_VARS: u64 = 4096
+priv const MAX_VAR_DEPTH: u64 = 16
+priv const MAX_EXPR_LEN: u64 = 2048
+priv const MAX_CALC_DEPTH: u64 = 16
+
+/// What `.obsidian/appearance.json` says about dark or light mode.
+@derive(Copy, Eq, Show)
+pub enum BaseTheme { Obsidian, Moonstone, System }
+
+/// The colour-relevant fields of `.obsidian/appearance.json`.
+@derive(Eq)
+pub struct Appearance {
+    pub css_theme: str = ""
+    pub base: BaseTheme = .System
+    pub accent: Option<ui.Color> = .None
+}
+
+/// A community theme installed in `VAULT/.obsidian/themes/<folder>`.
+@derive(Eq)
+pub struct Installed {
+    pub folder: str
+    pub name: str
+    pub has_dark: bool
+    pub has_light: bool
+    pub dark: hematite.theme.Theme
+    pub light: hematite.theme.Theme
+}
+
+/// A resolved theme alongside which roles came from the CSS and which fell back.
+@derive(Eq)
+pub struct Resolved {
+    pub theme: hematite.theme.Theme
+    pub found: Vec<str>
+    pub fallback: Vec<str>
+}
+
+/// Custom properties extracted from `:root`, `body`, `.theme-dark`, and `.theme-light` rules.
+pub struct Sheet {
+    pub root: Map<str, str>
+    pub body: Map<str, str>
+    pub dark: Map<str, str>
+    pub light: Map<str, str>
+    pub has_dark: bool
+    pub has_light: bool
+}
+
+priv const TIER_ROOT: u8 = 1
+priv const TIER_BODY: u8 = 2
+priv const TIER_DARK: u8 = 4
+priv const TIER_LIGHT: u8 = 8
+
+/// Whether `name` is a safe single path segment (no slashes, NUL, `.` or `..`).
+priv fn valid_segment(name: str) -> bool {
+    if name.len() == 0 || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == 0 { return false }
+    }
+    true
+}
+
+priv fn in_vault(root: str, target: str) -> bool {
+    if root == "/" { return std.text.starts_with(target, "/") }
+    target == root || (std.text.starts_with(target, root) && target.len() > root.len() && target.byte(root.len()) == '/')
+}
+
+/// Resolves `parts` under `vault_root`, refusing any symlink that leaves the vault.
+priv fn resolve_inside(vault_root: str, parts: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let root = try { std.sys.Fs.resolve(vault_root)? } catch { std.sys.IoError { .. } => return .None }
+    let cur = root.clone()
+    for part in parts {
+        if !valid_segment(part) { return .None }
+        let next = if cur == "/" { "/$part" } else { "$cur/$part" }
+        let _ = try { std.sys.Fs.lstat(next)? } catch { std.sys.IoError { .. } => return .None }
+        let canon = try { std.sys.Fs.resolve(next)? } catch { std.sys.IoError { .. } => return .None }
+        if !in_vault(root, canon) { return .None }
+        cur = canon
+    }
+    .Some(cur)
+}
+
+/// Reads a UTF-8 regular file inside `vault_root` up to `max_bytes`, never following symlinks out.
+priv fn read_inside(vault_root: str, parts: Vec<str>, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = resolve_inside(vault_root, parts) else { return .None }
+    let stat = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if !(stat.kind is .File) || stat.len > max_bytes { return .None }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, max_bytes)? } catch { std.sys.IoError { .. } => return .None }
+    try { .Some(bytes.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Parses `.obsidian/appearance.json`. Returns `.None` on malformed JSON or non-object root.
+pub fn parse_appearance(text: str) -> Option<Appearance> {
+    let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let css_theme = ""
+    if root.get("cssTheme") is .Some(node) && node.as_str() is .Some(raw) {
+        let trimmed = std.text.trim(raw).clone()
+        if valid_segment(trimmed) { css_theme = trimmed }
+    }
+    let base: BaseTheme = if root.get("theme") is .Some(node) && node.as_str() is .Some(t) {
+        match t {
+            "obsidian" => .Obsidian,
+            "moonstone" => .Moonstone,
+            _ => .System,
+        }
+    } else { .System }
+    let accent = if root.get("accentColor") is .Some(node) && node.as_str() is .Some(raw) {
+        parse_color(std.text.trim(raw).clone(), 0)
+    } else { Option<ui.Color>.None }
+    .Some(Appearance { css_theme, base, accent })
+}
+
+/// Reads `VAULT/.obsidian/appearance.json` if present, valid, and inside the vault.
+pub fn read_appearance(vault_root: str) -> Option<Appearance> needs { std.sys.Fs } {
+    let .Some(text) = read_inside(vault_root, [".obsidian", "appearance.json"], MAX_JSON_BYTES) else { return .None }
+    parse_appearance(text)
+}
+
+/// Reads the display name from `manifest.json`, if present and valid.
+pub fn parse_manifest_name(text: str) -> Option<str> {
+    let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let .Some(node) = root.get("name") else { return .None }
+    let .Some(raw) = node.as_str() else { return .None }
+    let name = std.text.trim(raw).clone()
+    if name.len() == 0 { .None } else { .Some(name) }
+}
+
+/// Loads one installed theme `folder` from `vault_root` for `dark`, with optional `accent_override`.
+pub fn load_theme(vault_root: str, folder: str, dark: bool, accent_override: Option<ui.Color> = .None) -> Option<Resolved> needs { std.sys.Fs } {
+    let .Some(css) = read_inside(vault_root, [".obsidian", "themes", folder.clone(), "theme.css"], MAX_CSS_BYTES) else { return .None }
+    .Some(resolve_css(scan_css(css), dark, accent_override))
+}
+
+/// Resolves `"Match Obsidian"` for `vault_root`. Returns the theme and an optional missing-theme name.
+pub fn match_vault(vault_root: str, system_dark: bool) -> (hematite.theme.Theme, Option<str>) needs { std.sys.Fs } {
+    let .Some(ap) = read_appearance(vault_root) else { return (hematite.theme.Theme.base(system_dark), .None) }
+    let dark = match ap.base {
+        .Obsidian => true,
+        .Moonstone => false,
+        .System => system_dark,
+    }
+    if ap.css_theme.len() > 0 {
+        if load_theme(vault_root, ap.css_theme, dark, ap.accent) is .Some(res) { return (res.theme, .None) }
+        return (with_accent(hematite.theme.Theme.base(dark), ap.accent), .Some(ap.css_theme))
+    }
+    (with_accent(hematite.theme.Theme.base(dark), ap.accent), .None)
+}
+
+/// Applies an Obsidian `accentColor` override onto a base Hematite theme.
+priv fn with_accent(base: hematite.theme.Theme, accent: Option<ui.Color>) -> hematite.theme.Theme {
+    let .Some(c) = accent else { return base }
+    let opaque = if c.a < 0.999 { ui.Color.over_srgb(base.ground, c, c.a) } else { c }
+    let on_accent = hematite.theme.best_on(opaque, ui.Color.from_rgb(0x161618, 1.0), ui.Color.from_rgb(0xfaf8f6, 1.0))
+    let missing = if hematite.theme.srgb_distance(base.missing, opaque) >= 35.0 { base.missing } else { base.soft }
+    let danger = if hematite.theme.srgb_distance(base.danger, opaque) >= 35.0 { base.danger } else { base.text }
+    hematite.theme.Theme { accent: opaque, on_accent, link: opaque, missing, danger, ..base }
+}
+
+/// Lists all valid installed themes under `VAULT/.obsidian/themes/`, sorted by display name.
+pub fn discover(vault_root: str) -> Vec<Installed> needs { std.sys.Fs } {
+    let .Some(dir) = resolve_inside(vault_root, [".obsidian", "themes"]) else { return [] }
+    let stat = try { std.sys.Fs.lstat(dir)? } catch { std.sys.IoError { .. } => return [] }
+    if !(stat.kind is .Dir) { return [] }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return [] }
+    let folders: Vec<str> = []
+    for entry in entries {
+        if folders.len() >= MAX_THEMES { break }
+        if !valid_segment(entry.name) || std.text.starts_with(entry.name, ".") { continue }
+        folders.push(entry.name.clone())
+    }
+    folders.sort()
+    let out: Vec<Installed> = []
+    for folder in folders {
+        let .Some(css) = read_inside(vault_root, [".obsidian", "themes", folder.clone(), "theme.css"], MAX_CSS_BYTES) else { continue }
+        let name = if read_inside(vault_root, [".obsidian", "themes", folder.clone(), "manifest.json"], MAX_JSON_BYTES) is .Some(m) {
+            parse_manifest_name(m) ?? folder.clone()
+        } else { folder.clone() }
+        let sheet = scan_css(css)
+        let dark = resolve_css(sheet, true, .None).theme
+        let light = resolve_css(sheet, false, .None).theme
+        let has_dark = sheet.has_dark || !sheet.has_light
+        let has_light = sheet.has_light || !sheet.has_dark
+        out.push(Installed { folder: folder.clone(), name, has_dark, has_light, dark, light })
+    }
+    out.sort_by { a, b => std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) }
+    out
+}
+
+// --- CSS scanning ------------------------------------------------------------
+
+priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c }
+
+priv fn skip_ws_and_comments(b: [u8], start: u64) -> u64 {
+    let i = start
+    let n = b.len()
+    while i < n {
+        if is_ws(b[i]) {
+            i += 1
+        } else if i + 1 < n && b[i] == '/' && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+            i = if i + 1 < n { i + 2 } else { n }
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn skip_string(b: [u8], start: u64) -> u64 {
+    let n = b.len()
+    if start >= n { return n }
+    let q = b[start]
+    let i = start + 1
+    while i < n {
+        if b[i] == '\\' && i + 1 < n {
+            i += 2
+        } else if b[i] == q {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn skip_block(b: [u8], start: u64) -> u64 {
+    let n = b.len()
+    if start >= n || b[start] != '{' { return start }
+    let i = start + 1
+    let depth: u64 = 1
+    while i < n && depth > 0 {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = skip_string(b, i)
+        } else if c == '/' && i + 1 < n && b[i + 1] == '*' {
+            i = skip_ws_and_comments(b, i)
+        } else if c == '{' {
+            depth += 1
+            i += 1
+        } else if c == '}' {
+            depth -= 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    i
+}
+
+/// Removes `/* ... */` comments and collapses ASCII whitespace inside a slice.
+priv fn strip_comments(s: view str) -> str {
+    let b = std.bytes.of_str(s.to_owned())
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if b[i] == '"' || b[i] == '\'' {
+            let end = skip_string(b.view_of(), i)
+            out.push_bytes(b.view_of()[i..end])
+            i = end
+        } else if b[i] == '/' && i + 1 < n && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+            i = if i + 1 < n { i + 2 } else { n }
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Collapses ASCII whitespace to single spaces, trims ends, and lowercases ASCII.
+priv fn norm_selector(s: view str) -> str {
+    let b = std.bytes.of_str(s.to_owned())
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let space = false
+    for i in 0..b.len() {
+        let c = b[i]
+        if is_ws(c) {
+            if out.len() > 0 { space = true }
+        } else {
+            if space {
+                out.push_byte(' ')
+                space = false
+            }
+            out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn classify_selector(raw: view str) -> u8 {
+    let clean = strip_comments(raw)
+    let b = std.bytes.of_str(clean.clone())
+    let n = b.len()
+    let flags: u8 = 0
+    let start: u64 = 0
+    let paren: u64 = 0
+    let bracket: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        let split = i == n
+        if !split {
+            let c = b[i]
+            if c == '"' || c == '\'' {
+                i = skip_string(b.view_of(), i)
+                continue
+            } else if c == '(' { paren += 1 }
+            else if c == ')' && paren > 0 { paren -= 1 }
+            else if c == '[' { bracket += 1 }
+            else if c == ']' && bracket > 0 { bracket -= 1 }
+            else if c == ',' && paren == 0 && bracket == 0 { split = true }
+        }
+        if split {
+            let item = norm_selector(clean[start..i])
+            match item {
+                ":root" | "html" => flags = flags | TIER_ROOT,
+                "body" | "html body" | ":root body" => flags = flags | TIER_BODY,
+                ".theme-dark" | "body.theme-dark" | ":root.theme-dark" | "html.theme-dark" | ".theme-dark.theme-dark" | "body .theme-dark" => flags = flags | TIER_DARK,
+                ".theme-light" | "body.theme-light" | ":root.theme-light" | "html.theme-light" | ".theme-light.theme-light" | "body .theme-light" => flags = flags | TIER_LIGHT,
+                _ => {}
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    flags
+}
+
+priv fn strip_important(s: str) -> str {
+    let trimmed = std.text.trim(s).clone()
+    let lower = std.text.ascii_lower_str(trimmed)
+    if !std.text.ends_with(lower, "important") { return trimmed }
+    let cut = trimmed.len() - 9
+    while cut > 0 && is_ws(trimmed.byte(cut - 1)) { cut -= 1 }
+    if cut > 0 && trimmed.byte(cut - 1) == '!' {
+        return std.text.trim(trimmed[0..cut - 1]).clone()
+    }
+    trimmed
+}
+
+priv fn store_var(mut m: Map<str, str>, name: str, val: str) {
+    if m.contains(name) || m.len() < MAX_VARS { m.insert(name.clone(), val.clone()) }
+}
+
+/// Scans `css` in one linear pass and collects `--*` variables from root, body, dark, and light rules.
+pub fn scan_css(css: str) -> Sheet {
+    let sheet = Sheet { root: Map.new(), body: Map.new(), dark: Map.new(), light: Map.new(), has_dark: false, has_light: false }
+    let raw = std.bytes.of_str(css.clone())
+    let b = raw.view_of()
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        i = skip_ws_and_comments(b, i)
+        if i >= n { break }
+        if b[i] == '@' {
+            while i < n && b[i] != ';' && b[i] != '{' {
+                if b[i] == '"' || b[i] == '\'' { i = skip_string(b, i) }
+                else if b[i] == '/' && i + 1 < n && b[i + 1] == '*' { i = skip_ws_and_comments(b, i) }
+                else { i += 1 }
+            }
+            if i < n && b[i] == ';' { i += 1 }
+            else if i < n && b[i] == '{' { i = skip_block(b, i) }
+            continue
+        }
+        let sel_start = i
+        while i < n && b[i] != '{' && b[i] != ';' && b[i] != '}' {
+            if b[i] == '"' || b[i] == '\'' { i = skip_string(b, i) }
+            else if b[i] == '/' && i + 1 < n && b[i + 1] == '*' { i = skip_ws_and_comments(b, i) }
+            else { i += 1 }
+        }
+        if i >= n { break }
+        if b[i] != '{' {
+            i += 1
+            continue
+        }
+        let flags = classify_selector(css[sel_start..i])
+        if flags == 0 {
+            i = skip_block(b, i)
+            continue
+        }
+        i = parse_declarations(css, b, i + 1, flags, mut sheet)
+    }
+    sheet
+}
+
+priv fn parse_declarations(css: str, b: [u8], start: u64, flags: u8, mut sheet: Sheet) -> u64 {
+    let n = b.len()
+    let i = start
+    while i < n {
+        i = skip_ws_and_comments(b, i)
+        if i >= n { return n }
+        if b[i] == '}' { return i + 1 }
+        if b[i] == ';' {
+            i += 1
+            continue
+        }
+        let name_start = i
+        while i < n && b[i] != ':' && b[i] != ';' && b[i] != '{' && b[i] != '}' {
+            if b[i] == '"' || b[i] == '\'' { i = skip_string(b, i) }
+            else if b[i] == '/' && i + 1 < n && b[i + 1] == '*' { i = skip_ws_and_comments(b, i) }
+            else { i += 1 }
+        }
+        if i >= n { return n }
+        if b[i] == '{' {
+            i = skip_block(b, i)
+            continue
+        }
+        if b[i] == '}' { return i + 1 }
+        if b[i] == ';' {
+            i += 1
+            continue
+        }
+        let name = std.text.trim(strip_comments(css[name_start..i])).clone()
+        i += 1
+        let val_start = i
+        let paren: u64 = 0
+        while i < n {
+            let c = b[i]
+            if c == '"' || c == '\'' { i = skip_string(b, i) }
+            else if c == '/' && i + 1 < n && b[i + 1] == '*' { i = skip_ws_and_comments(b, i) }
+            else if c == '(' {
+                paren += 1
+                i += 1
+            } else if c == ')' && paren > 0 {
+                paren -= 1
+                i += 1
+            } else if c == '{' {
+                i = skip_block(b, i)
+            } else if (c == ';' && paren == 0) || c == '}' {
+                break
+            } else {
+                i += 1
+            }
+        }
+        if std.text.starts_with(name, "--") {
+            let val = strip_important(strip_comments(css[val_start..i]))
+            if val.len() > 0 {
+                if (flags & TIER_ROOT) != 0 { store_var(mut sheet.root, name, val) }
+                if (flags & TIER_BODY) != 0 { store_var(mut sheet.body, name, val) }
+                if (flags & TIER_DARK) != 0 {
+                    store_var(mut sheet.dark, name, val)
+                    sheet.has_dark = true
+                }
+                if (flags & TIER_LIGHT) != 0 {
+                    store_var(mut sheet.light, name, val)
+                    sheet.has_light = true
+                }
+            }
+        }
+        if i < n && b[i] == ';' { i += 1 }
+    }
+    n
+}
+
+// --- var() expansion ---------------------------------------------------------
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+priv fn match_ci(b: [u8], at: u64, pat: str) -> bool {
+    if at + pat.len() > b.len() { return false }
+    for j in 0..pat.len() {
+        let c = b[at + j]
+        let lower = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if lower != pat.byte(j) { return false }
+    }
+    true
+}
+
+priv fn find_close_paren(b: [u8], open: u64) -> Option<u64> {
+    let n = b.len()
+    let depth: u64 = 1
+    let i = open + 1
+    while i < n && depth > 0 {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = skip_string(b, i)
+        } else if c == '(' {
+            depth += 1
+            i += 1
+        } else if c == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn find_top_comma(b: [u8], start: u64, end: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = start
+    while i < end {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = skip_string(b, i)
+        } else if c == '(' {
+            depth += 1
+            i += 1
+        } else if c == ')' && depth > 0 {
+            depth -= 1
+            i += 1
+        } else if c == ',' && depth == 0 {
+            return .Some(i)
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// Expands all `var(--name)` and `var(--name, fallback)` calls, guarding cycles and size.
+priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, depth: u64) -> Option<str> {
+    if depth > MAX_VAR_DEPTH || expr.len() > MAX_EXPR_LEN { return .None }
+    let raw = std.bytes.of_str(expr.clone())
+    let b = raw.view_of()
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let prev_ident = i > 0 && is_ident_char(b[i - 1])
+        if !prev_ident && match_ci(b, i, "var(") {
+            let .Some(close) = find_close_paren(b, i + 3) else { return .None }
+            let inner_start = i + 4
+            let comma = find_top_comma(b, inner_start, close)
+            let name_end = comma ?? close
+            let name = std.text.trim(expr[inner_start..name_end]).clone()
+            if !std.text.starts_with(name, "--") { return .None }
+            let resolved: Option<str> = if visiting.contains(name) {
+                .None
+            } else if vars.get_view(name) is .Some(val) {
+                visiting.push(name.clone())
+                let exp = expand_vars(vars, val.to_owned(), mut visiting, depth + 1)
+                let _ = try visiting.pop()
+                exp
+            } else { .None }
+            let piece = match resolved {
+                .Some(v) if std.text.trim(v).len() > 0 => v,
+                _ => {
+                    // A cyclic var() reference is invalid; only an undefined/empty var uses fallback.
+                    if visiting.contains(name) { return .None }
+                    let .Some(cpos) = comma else { return .None }
+                    let fb = std.text.trim(expr[cpos + 1..close]).clone()
+                    let .Some(v) = expand_vars(vars, fb, mut visiting, depth + 1) else { return .None }
+                    v
+                }
+            }
+            if out.len() + piece.len() > MAX_EXPR_LEN { return .None }
+            out.push_str(piece)
+            i = close + 1
+        } else {
+            if out.len() + 1 > MAX_EXPR_LEN { return .None }
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+// --- calc() and numeric expressions ------------------------------------------
+
+@derive(Copy, Eq)
+priv enum Unit { None, Percent, Deg, Rad, Grad, Turn }
+
+@derive(Copy)
+priv struct NumVal { val: f64, unit: Unit }
+
+priv struct Calc {
+    text: str
+    b: Vec<u8>
+    at: u64
+    depth: u64
+}
+
+priv fn Calc.skip(mut p: Calc) {
+    while p.at < p.b.len() && is_ws(p.b[p.at]) { p.at += 1 }
+}
+
+priv fn Calc.expr(mut p: Calc) -> Option<NumVal> {
+    if p.depth > MAX_CALC_DEPTH { return .None }
+    let .Some(acc) = p.term() else { return .None }
+    loop {
+        p.skip()
+        if p.at >= p.b.len() { break }
+        let c = p.b[p.at]
+        if c != '+' && c != '-' { break }
+        p.at += 1
+        let .Some(rhs) = p.term() else { return .None }
+        let next = if c == '+' { acc.val + rhs.val } else { acc.val - rhs.val }
+        if !std.f64.is_finite(next) { return .None }
+        let unit = if acc.unit is .None { rhs.unit } else { acc.unit }
+        acc = NumVal { val: next, unit }
+    }
+    .Some(acc)
+}
+
+priv fn Calc.term(mut p: Calc) -> Option<NumVal> {
+    let .Some(acc) = p.factor() else { return .None }
+    loop {
+        p.skip()
+        if p.at >= p.b.len() { break }
+        let c = p.b[p.at]
+        if c != '*' && c != '/' { break }
+        p.at += 1
+        let .Some(rhs) = p.factor() else { return .None }
+        let next = if c == '*' {
+            acc.val * rhs.val
+        } else {
+            if rhs.val == 0.0 { return .None }
+            acc.val / rhs.val
+        }
+        if !std.f64.is_finite(next) { return .None }
+        let unit = if acc.unit is .None { rhs.unit } else { acc.unit }
+        acc = NumVal { val: next, unit }
+    }
+    .Some(acc)
+}
+
+priv fn Calc.factor(mut p: Calc) -> Option<NumVal> {
+    p.skip()
+    if p.at >= p.b.len() { return .None }
+    let c = p.b[p.at]
+    if c == '+' || c == '-' {
+        p.at += 1
+        p.depth += 1
+        let res = p.factor()
+        p.depth -= 1
+        let .Some(v) = res else { return .None }
+        return .Some(NumVal { val: if c == '-' { -v.val } else { v.val }, unit: v.unit })
+    }
+    if match_ci(p.b.view_of(), p.at, "calc(") {
+        p.at += 5
+        p.depth += 1
+        let res = p.expr()
+        p.depth -= 1
+        p.skip()
+        if p.at >= p.b.len() || p.b[p.at] != ')' { return .None }
+        p.at += 1
+        return res
+    }
+    if c == '(' {
+        p.at += 1
+        p.depth += 1
+        let res = p.expr()
+        p.depth -= 1
+        p.skip()
+        if p.at >= p.b.len() || p.b[p.at] != ')' { return .None }
+        p.at += 1
+        return res
+    }
+    let start = p.at
+    let digits = false
+    while p.at < p.b.len() && p.b[p.at] >= '0' && p.b[p.at] <= '9' {
+        digits = true
+        p.at += 1
+    }
+    if p.at < p.b.len() && p.b[p.at] == '.' {
+        p.at += 1
+        while p.at < p.b.len() && p.b[p.at] >= '0' && p.b[p.at] <= '9' {
+            digits = true
+            p.at += 1
+        }
+    }
+    if !digits { return .None }
+    let num_str = p.text[start..p.at]
+    let val = try { std.num.parse_f64(num_str)? } catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(val) { return .None }
+    let unit: Unit = if p.at < p.b.len() && p.b[p.at] == '%' {
+        p.at += 1
+        .Percent
+    } else if match_ci(p.b.view_of(), p.at, "grad") {
+        p.at += 4
+        .Grad
+    } else if match_ci(p.b.view_of(), p.at, "turn") {
+        p.at += 4
+        .Turn
+    } else if match_ci(p.b.view_of(), p.at, "deg") {
+        p.at += 3
+        .Deg
+    } else if match_ci(p.b.view_of(), p.at, "rad") {
+        p.at += 3
+        .Rad
+    } else {
+        .None
+    }
+    .Some(NumVal { val, unit })
+}
+
+priv fn eval_number(text: str) -> Option<NumVal> {
+    let p = Calc { text: text.clone(), b: std.bytes.of_str(text.clone()), at: 0, depth: 0 }
+    let .Some(v) = p.expr() else { return .None }
+    p.skip()
+    if p.at != p.b.len() { return .None }
+    .Some(v)
+}
+
+// --- Colour parsing ----------------------------------------------------------
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) }
+    else if b >= 'a' && b <= 'f' { .Some((b - 'a' + 10).to_u32()) }
+    else if b >= 'A' && b <= 'F' { .Some((b - 'A' + 10).to_u32()) }
+    else { .None }
+}
+
+priv fn parse_hex(s: str) -> Option<ui.Color> {
+    let n = s.len()
+    if n != 4 && n != 5 && n != 7 && n != 9 { return .None }
+    let ds: Vec<u32> = []
+    for i in 1..n {
+        let .Some(d) = hex_digit(s.byte(i)) else { return .None }
+        ds.push(d)
+    }
+    if n == 4 || n == 5 {
+        let r = (ds[0] * 17).to_u8()
+        let g = (ds[1] * 17).to_u8()
+        let b = (ds[2] * 17).to_u8()
+        let a = if n == 5 { (ds[3] * 17).to_f32() / 255.0 } else { 1.0 }
+        return .Some(ui.Color.srgb(r, g, b, a))
+    }
+    let r = ((ds[0] << 4) | ds[1]).to_u8()
+    let g = ((ds[2] << 4) | ds[3]).to_u8()
+    let b = ((ds[4] << 4) | ds[5]).to_u8()
+    let a = if n == 9 { ((ds[6] << 4) | ds[7]).to_f32() / 255.0 } else { 1.0 }
+    .Some(ui.Color.srgb(r, g, b, a))
+}
+
+/// Splits function arguments separated either by `,` or by whitespace and optional `/`.
+priv fn split_color_args(inner: str) -> Option<Vec<str>> {
+    let raw = std.bytes.of_str(inner.clone())
+    let b = raw.view_of()
+    let n = b.len()
+    if find_top_comma(b, 0, n) is .Some(_) {
+        let parts: Vec<str> = []
+        let start: u64 = 0
+        let depth: u64 = 0
+        for i in 0..n + 1 {
+            let split = i == n
+            if !split {
+                if b[i] == '(' { depth += 1 }
+                else if b[i] == ')' && depth > 0 { depth -= 1 }
+                else if b[i] == ',' && depth == 0 { split = true }
+            }
+            if split {
+                let item = std.text.trim(inner[start..i]).clone()
+                if item.len() == 0 { return .None }
+                parts.push(item)
+                start = i + 1
+            }
+        }
+        return .Some(parts)
+    }
+    // CSS Color 4 space syntax: `c1 c2 c3` or `c1 c2 c3 / alpha`.
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ws(b[i]) { i += 1 }
+        if i >= n { break }
+        if b[i] == '/' {
+            i += 1
+            continue
+        }
+        let start = i
+        let depth: u64 = 0
+        while i < n {
+            let c = b[i]
+            if c == '(' { depth += 1 }
+            else if c == ')' && depth > 0 { depth -= 1 }
+            else if depth == 0 && (is_ws(c) || c == '/') { break }
+            i += 1
+        }
+        parts.push(inner[start..i].clone())
+    }
+    .Some(parts)
+}
+
+priv fn parse_alpha(s: str) -> Option<f32> {
+    let .Some(v) = eval_number(s) else { return .None }
+    let a = if v.unit is .Percent { v.val / 100.0 } else { v.val }
+    .Some(std.f64.clamp(a, 0.0, 1.0).to_f32())
+}
+
+priv fn parse_rgb_fn(inner: str) -> Option<ui.Color> {
+    let .Some(args) = split_color_args(inner) else { return .None }
+    if args.len() != 3 && args.len() != 4 { return .None }
+    let chans: Vec<u8> = []
+    for k in 0..3 {
+        let .Some(v) = eval_number(args[k]) else { return .None }
+        let scaled = if v.unit is .Percent { v.val * 2.55 } else { v.val }
+        chans.push(std.f64.round(std.f64.clamp(scaled, 0.0, 255.0)).to_u8())
+    }
+    let a: f32 = if args.len() == 4 {
+        let .Some(av) = parse_alpha(args[3]) else { return .None }
+        av
+    } else { 1.0 }
+    .Some(ui.Color.srgb(chans[0], chans[1], chans[2], a))
+}
+
+priv fn hue_channel(p: f64, q: f64, t_in: f64) -> f64 {
+    let t = t_in
+    if t < 0.0 { t += 1.0 }
+    if t > 1.0 { t -= 1.0 }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+priv fn hsl_to_color(h_deg: f64, s_pct: f64, l_pct: f64, a: f32) -> ui.Color {
+    let h = std.f64.rem_euclid(h_deg, 360.0) / 360.0
+    let s = std.f64.clamp(s_pct, 0.0, 100.0) / 100.0
+    let l = std.f64.clamp(l_pct, 0.0, 100.0) / 100.0
+    let (r, g, b) = if s == 0.0 {
+        (l, l, l)
+    } else {
+        let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s }
+        let p = 2.0 * l - q
+        (hue_channel(p, q, h + 1.0 / 3.0), hue_channel(p, q, h), hue_channel(p, q, h - 1.0 / 3.0))
+    }
+    ui.Color.srgb(
+        std.f64.round(std.f64.clamp(r * 255.0, 0.0, 255.0)).to_u8(),
+        std.f64.round(std.f64.clamp(g * 255.0, 0.0, 255.0)).to_u8(),
+        std.f64.round(std.f64.clamp(b * 255.0, 0.0, 255.0)).to_u8(),
+        a,
+    )
+}
+
+priv fn color_to_hsl(c: ui.Color) -> (f64, f64, f64) {
+    let r = ui.linear_to_srgb_u8(c.r).to_f64() / 255.0
+    let g = ui.linear_to_srgb_u8(c.g).to_f64() / 255.0
+    let b = ui.linear_to_srgb_u8(c.b).to_f64() / 255.0
+    let hi = std.f64.max(r, std.f64.max(g, b))
+    let lo = std.f64.min(r, std.f64.min(g, b))
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    if d == 0.0 { return (0.0, 0.0, l * 100.0) }
+    let s = if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h_raw = if hi == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if hi == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    }
+    (std.f64.rem_euclid(h_raw * 60.0, 360.0), s * 100.0, l * 100.0)
+}
+
+priv fn parse_hsl_fn(inner: str) -> Option<ui.Color> {
+    let .Some(args) = split_color_args(inner) else { return .None }
+    if args.len() != 3 && args.len() != 4 { return .None }
+    let .Some(hv) = eval_number(args[0]) else { return .None }
+    let h = match hv.unit {
+        .Turn => hv.val * 360.0,
+        .Rad => hv.val * 180.0 / std.f64.PI,
+        .Grad => hv.val * 0.9,
+        _ => hv.val,
+    }
+    let .Some(sv) = eval_number(args[1]) else { return .None }
+    let .Some(lv) = eval_number(args[2]) else { return .None }
+    let a: f32 = if args.len() == 4 {
+        let .Some(av) = parse_alpha(args[3]) else { return .None }
+        av
+    } else { 1.0 }
+    .Some(hsl_to_color(h, sv.val, lv.val, a))
+}
+
+priv fn parse_mix_part(part: str, depth: u64) -> Option<(ui.Color, Option<f64>)> {
+    let trimmed = std.text.trim(part).clone()
+    let raw = std.bytes.of_str(trimmed.clone())
+    let b = raw.view_of()
+    // Find a trailing percentage token at paren depth 0.
+    let n = b.len()
+    let last_ws: Option<u64> = .None
+    let pdepth: u64 = 0
+    for i in 0..n {
+        if b[i] == '(' { pdepth += 1 }
+        else if b[i] == ')' && pdepth > 0 { pdepth -= 1 }
+        else if pdepth == 0 && is_ws(b[i]) { last_ws = .Some(i) }
+    }
+    if last_ws is .Some(ws) {
+        let tail = std.text.trim(trimmed[ws + 1..n]).clone()
+        if eval_number(tail) is .Some(nv) && nv.unit is .Percent {
+            let head = std.text.trim(trimmed[0..ws]).clone()
+            let .Some(col) = parse_color(head, depth + 1) else { return .None }
+            return .Some((col, .Some(std.f64.clamp(nv.val, 0.0, 100.0))))
+        }
+    }
+    let .Some(col) = parse_color(trimmed, depth + 1) else { return .None }
+    .Some((col, .None))
+}
+
+priv fn parse_color_mix(inner: str, depth: u64) -> Option<ui.Color> {
+    if depth > 4 { return .None }
+    let .Some(args) = split_color_args(inner) else { return .None }
+    if args.len() != 3 { return .None }
+    if !std.text.starts_with(std.text.ascii_lower_str(args[0]), "in ") { return .None }
+    let .Some((c1, p1_opt)) = parse_mix_part(args[1], depth) else { return .None }
+    let .Some((c2, p2_opt)) = parse_mix_part(args[2], depth) else { return .None }
+    let (p1, p2): (f64, f64) = match (p1_opt, p2_opt) {
+        (.Some(a), .Some(b)) => (a, b),
+        (.Some(a), .None) => (a, 100.0 - a),
+        (.None, .Some(b)) => (100.0 - b, b),
+        (.None, .None) => (50.0, 50.0),
+    }
+    let sum = p1 + p2
+    if sum <= 0.0 { return .None }
+    let mult = if sum < 100.0 { sum / 100.0 } else { 1.0 }
+    let w2 = (p2 / sum).to_f32()
+    // Transparent partner scales the other colour's alpha rather than muddying RGB toward black.
+    if c2.a == 0.0 { return .Some(c1.with_alpha(c1.a * (1.0 - w2) * mult.to_f32())) }
+    if c1.a == 0.0 { return .Some(c2.with_alpha(c2.a * w2 * mult.to_f32())) }
+    let mixed = ui.Color.mix_srgb(c1, c2, w2)
+    .Some(mixed.with_alpha(mixed.a * mult.to_f32()))
+}
+
+priv fn named_color(lower: str) -> Option<ui.Color> {
+    match lower {
+        "transparent" => .Some(ui.Color.clear()),
+        "black" => .Some(ui.Color.from_rgb(0x000000, 1.0)),
+        "white" => .Some(ui.Color.from_rgb(0xffffff, 1.0)),
+        "gray" | "grey" => .Some(ui.Color.from_rgb(0x808080, 1.0)),
+        "silver" => .Some(ui.Color.from_rgb(0xc0c0c0, 1.0)),
+        "red" => .Some(ui.Color.from_rgb(0xff0000, 1.0)),
+        "maroon" => .Some(ui.Color.from_rgb(0x800000, 1.0)),
+        "orange" => .Some(ui.Color.from_rgb(0xffa500, 1.0)),
+        "yellow" => .Some(ui.Color.from_rgb(0xffff00, 1.0)),
+        "olive" => .Some(ui.Color.from_rgb(0x808000, 1.0)),
+        "lime" => .Some(ui.Color.from_rgb(0x00ff00, 1.0)),
+        "green" => .Some(ui.Color.from_rgb(0x008000, 1.0)),
+        "aqua" | "cyan" => .Some(ui.Color.from_rgb(0x00ffff, 1.0)),
+        "teal" => .Some(ui.Color.from_rgb(0x008080, 1.0)),
+        "blue" => .Some(ui.Color.from_rgb(0x0000ff, 1.0)),
+        "navy" => .Some(ui.Color.from_rgb(0x000080, 1.0)),
+        "fuchsia" | "magenta" => .Some(ui.Color.from_rgb(0xff00ff, 1.0)),
+        "purple" => .Some(ui.Color.from_rgb(0x800080, 1.0)),
+        "rebeccapurple" => .Some(ui.Color.from_rgb(0x663399, 1.0)),
+        _ => .None,
+    }
+}
+
+/// Parses a CSS colour value after `var()` expansion.
+pub fn parse_color(expr: str, depth: u64 = 0) -> Option<ui.Color> {
+    let s = std.text.trim(expr).clone()
+    if s.len() == 0 { return .None }
+    if s.byte(0) == '#' { return parse_hex(s) }
+    let lower = std.text.ascii_lower_str(s)
+    if named_color(lower) is .Some(c) { return .Some(c) }
+    if !std.text.ends_with(s, ")") { return .None }
+    let raw = std.bytes.of_str(s.clone())
+    let b = raw.view_of()
+    let open: u64 = 0
+    while open < b.len() && b[open] != '(' { open += 1 }
+    if open >= b.len() { return .None }
+    let .Some(close) = find_close_paren(b, open) else { return .None }
+    if close + 1 != b.len() { return .None }
+    let fname = std.text.ascii_lower_str(s[0..open].clone())
+    let inner = s[open + 1..close].clone()
+    match fname {
+        "rgb" | "rgba" => parse_rgb_fn(inner),
+        "hsl" | "hsla" => parse_hsl_fn(inner),
+        "color-mix" => parse_color_mix(inner, depth),
+        _ => .None,
+    }
+}
+
+// --- Mapping Obsidian variables to Hematite Theme ----------------------------
+
+priv fn merge_tier(mut dst: Map<str, str>, src: Map<str, str>) {
+    src.for_each { k, v => dst.insert(k.clone(), v.clone()) }
+}
+
+priv fn eval_var_color(vars: Map<str, str>, name: str) -> Option<ui.Color> {
+    let .Some(raw) = vars.get_view(name) else { return .None }
+    let visiting: Vec<str> = [name.clone()]
+    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut visiting, 0) else { return .None }
+    parse_color(expanded, 0)
+}
+
+priv fn eval_var_number(vars: Map<str, str>, name: str) -> Option<f64> {
+    let .Some(raw) = vars.get_view(name) else { return .None }
+    let visiting: Vec<str> = [name.clone()]
+    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut visiting, 0) else { return .None }
+    let .Some(nv) = eval_number(expanded) else { return .None }
+    .Some(if nv.unit is .Percent { nv.val / 100.0 } else { nv.val })
+}
+
+priv fn opaque_over(c: ui.Color, bg: ui.Color) -> ui.Color {
+    if c.a >= 0.999 { c.with_alpha(1.0) } else { ui.Color.over_srgb(bg, c, c.a).with_alpha(1.0) }
+}
+
+priv fn pick_role(vars: Map<str, str>, names: Vec<str>, over: ui.Color, need_distinct: Option<ui.Color> = .None) -> Option<ui.Color> {
+    for name in names {
+        let .Some(c) = eval_var_color(vars, name) else { continue }
+        if c.a < 0.02 { continue }
+        let solid = opaque_over(c, over)
+        if need_distinct is .Some(other) && hematite.theme.srgb_distance(solid, other) < 35.0 { continue }
+        return .Some(solid)
+    }
+    .None
+}
+
+priv fn record(role: str, picked: Option<ui.Color>, fallback: ui.Color, mut found: Vec<str>, mut fell: Vec<str>) -> ui.Color {
+    match picked {
+        .Some(c) => {
+            found.push(role.clone())
+            c
+        }
+        .None => {
+            fell.push(role.clone())
+            fallback
+        }
+    }
+}
+
+/// Resolves a scanned stylesheet for `dark` mode, falling back to Hematite of the same darkness.
+pub fn resolve_css(sheet: Sheet, dark: bool, accent_override: Option<ui.Color> = .None) -> Resolved {
+    let base = hematite.theme.Theme.base(dark)
+    let vars: Map<str, str> = Map.new()
+    vars.insert("--mono-0", if dark { "black" } else { "white" })
+    vars.insert("--mono-100", if dark { "white" } else { "black" })
+    vars.insert("--mono-rgb-0", if dark { "0, 0, 0" } else { "255, 255, 255" })
+    vars.insert("--mono-rgb-100", if dark { "255, 255, 255" } else { "0, 0, 0" })
+    merge_tier(mut vars, sheet.root)
+    merge_tier(mut vars, sheet.body)
+    if dark { merge_tier(mut vars, sheet.dark) } else { merge_tier(mut vars, sheet.light) }
+
+    let has_accent_hsl = vars.contains("--accent-h") && vars.contains("--accent-s") && vars.contains("--accent-l")
+    if accent_override is .Some(c) {
+        let (h, s, l) = color_to_hsl(c)
+        vars.insert("--accent-h", "${std.f64.round(h).to_i64()}")
+        vars.insert("--accent-s", "${std.f64.round(s).to_i64()}%")
+        vars.insert("--accent-l", "${std.f64.round(l).to_i64()}%")
+        has_accent_hsl = true
+    } else if !has_accent_hsl {
+        let (h, s, l) = color_to_hsl(base.accent)
+        if !vars.contains("--accent-h") { vars.insert("--accent-h", "${std.f64.round(h).to_i64()}") }
+        if !vars.contains("--accent-s") { vars.insert("--accent-s", "${std.f64.round(s).to_i64()}%") }
+        if !vars.contains("--accent-l") { vars.insert("--accent-l", "${std.f64.round(l).to_i64()}%") }
+    }
+    if !vars.contains("--color-accent-hsl") { vars.insert("--color-accent-hsl", "var(--accent-h), var(--accent-s), var(--accent-l)") }
+    if !vars.contains("--interactive-accent-hsl") { vars.insert("--interactive-accent-hsl", "var(--accent-h), var(--accent-s), var(--accent-l)") }
+    if has_accent_hsl {
+        if !vars.contains("--color-accent") { vars.insert("--color-accent", "hsl(var(--accent-h), var(--accent-s), var(--accent-l))") }
+        if !vars.contains("--color-accent-1") {
+            vars.insert("--color-accent-1", "hsl(var(--accent-h), var(--accent-s), calc(var(--accent-l) ${if dark { "+ 4%" } else { "- 4%" }}))")
+        }
+        if !vars.contains("--color-accent-2") {
+            vars.insert("--color-accent-2", "hsl(var(--accent-h), var(--accent-s), calc(var(--accent-l) ${if dark { "+ 8%" } else { "- 8%" }}))")
+        }
+    }
+    for color_name in ["red", "orange", "yellow"] {
+        let full = "--color-$color_name"
+        let rgb_name = "--color-$color_name-rgb"
+        if !vars.contains(full) && vars.contains(rgb_name) {
+            vars.insert(full, "rgb(var($rgb_name))")
+        }
+    }
+
+    let found: Vec<str> = []
+    let fell: Vec<str> = []
+    let ground = record("ground", pick_role(vars, ["--background-primary", "--color-base-00"], base.ground), base.ground, mut found, mut fell)
+    let side = record("side", pick_role(vars, ["--background-secondary", "--color-base-20", "--background-secondary-alt"], ground), base.side, mut found, mut fell)
+    let raised = record("raised", pick_role(vars, ["--background-modifier-hover", "--interactive-normal", "--background-primary-alt", "--interactive-hover", "--color-base-25", "--color-base-30"], ground), base.raised, mut found, mut fell)
+    let line = record("line", pick_role(vars, ["--background-modifier-border", "--background-modifier-border-hover", "--color-base-30", "--color-base-35"], ground), base.line, mut found, mut fell)
+    let text = record("text", pick_role(vars, ["--text-normal", "--color-base-100"], ground), base.text, mut found, mut fell)
+    let soft_picked = pick_role(vars, ["--text-muted", "--color-base-70", "--color-base-60"], ground)
+    let soft = record("soft", soft_picked, base.soft, mut found, mut fell)
+    let faint = record("faint", pick_role(vars, ["--text-faint", "--color-base-50", "--color-base-60"], ground), base.faint, mut found, mut fell)
+    let accent = record("accent", pick_role(vars, ["--interactive-accent", "--text-accent", "--color-accent", "--color-accent-1"], ground), base.accent, mut found, mut fell)
+    let on_accent = match pick_role(vars, ["--text-on-accent"], accent) {
+        .Some(c) if hematite.theme.contrast(c, accent) >= 3.0 => c,
+        _ => hematite.theme.best_on(accent, ui.Color.from_rgb(0x161618, 1.0), ui.Color.from_rgb(0xfaf8f6, 1.0)),
+    }
+    let link = record("link", pick_role(vars, ["--link-color", "--text-accent", "--interactive-accent", "--color-accent"], ground), base.link, mut found, mut fell)
+
+    // Keep missing links clearly different from real links, even when a theme tints both from accent.
+    let missing_picked = resolve_missing(vars, ground, link)
+    let missing_fallback = if hematite.theme.srgb_distance(base.missing, link) >= 35.0 { base.missing } else { soft }
+    let missing = record("missing", missing_picked, missing_fallback, mut found, mut fell)
+
+    let danger_fallback = if hematite.theme.srgb_distance(base.danger, accent) >= 35.0 { base.danger } else { base.text }
+    let danger = record("danger", pick_role(vars, ["--text-error", "--background-modifier-error", "--color-red"], ground, .Some(accent)), danger_fallback, mut found, mut fell)
+
+    let node_picked = pick_role(vars, ["--graph-node"], ground)
+    let node_fallback = if soft_picked is .Some(_) || vars.contains("--text-normal") || vars.contains("--color-base-100") {
+        ui.Color.mix_srgb(soft, text, 0.35)
+    } else { base.node }
+    let node = record("node", node_picked, node_fallback, mut found, mut fell)
+
+    Resolved {
+        theme: hematite.theme.Theme { dark, ground, side, raised, line, text, soft, faint, accent, on_accent, link, missing, danger, node, scrim: base.scrim }
+        found
+        fallback: fell
+    }
+}
+
+priv fn resolve_missing(vars: Map<str, str>, ground: ui.Color, link: ui.Color) -> Option<ui.Color> {
+    if eval_var_color(vars, "--link-unresolved-color") is .Some(raw) && raw.a >= 0.02 {
+        let solid = opaque_over(raw, ground)
+        if hematite.theme.srgb_distance(solid, link) >= 35.0 { return .Some(solid) }
+        if eval_var_number(vars, "--link-unresolved-opacity") is .Some(op) && op >= 0.15 && op <= 0.85 {
+            let faded = ui.Color.over_srgb(ground, solid, op.to_f32()).with_alpha(1.0)
+            if hematite.theme.srgb_distance(faded, link) >= 35.0 { return .Some(faded) }
+        }
+    }
+    pick_role(vars, ["--graph-node-unresolved", "--text-warning", "--color-orange", "--color-yellow"], ground, .Some(link))
+}

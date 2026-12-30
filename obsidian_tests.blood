@@ -1,0 +1,174 @@
+namespace hematite.obsidian
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+test "parses hex, rgb, rgba, hsl, hsla, space syntax, and named colours" {
+    assert parse_color("#123") == .Some(rgb(0x112233))
+    assert parse_color("#123456") == .Some(rgb(0x123456))
+    assert parse_color("#12345680") is .Some(c) && std.f32.abs(c.a - 128.0 / 255.0) < 0.01
+    assert parse_color("rgb(10, 20, 30)") == .Some(ui.Color.srgb(10, 20, 30, 1.0))
+    assert parse_color("rgba(10, 20, 30, 0.5)") == .Some(ui.Color.srgb(10, 20, 30, 0.5))
+    assert parse_color("rgb(10 20 30 / 50%)") == .Some(ui.Color.srgb(10, 20, 30, 0.5))
+    assert parse_color("hsl(0, 100%, 50%)") == .Some(ui.Color.srgb(255, 0, 0, 1.0))
+    assert parse_color("hsl(120deg 100% 50% / 0.25)") == .Some(ui.Color.srgb(0, 255, 0, 0.25))
+    assert parse_color("white") == .Some(rgb(0xffffff))
+    assert parse_color("black") == .Some(rgb(0x000000))
+    assert parse_color("transparent") == .Some(ui.Color.clear())
+    assert parse_color("not-a-colour") is .None
+}
+
+test "resolves var chains, fallbacks with commas, rgb triplets, and calc" {
+    let css = r"
+@charset 'UTF-8';
+/* Comment with { braces } and --background-primary: #ff0000; */
+:root {
+  --accent-h: 210;
+  --accent-s: 60%;
+  --accent-l: 50%;
+  --palette-bg: var(--missing-one, var(--missing-two, 18, 22, 30));
+}
+body {
+  --background-primary: rgb(var(--palette-bg));
+  --text-normal: #e6e8ec;
+  --text-muted: #9aa0ad;
+  --text-faint: #6c7380;
+  --interactive-accent: hsl(var(--accent-h), var(--accent-s), calc(var(--accent-l) + 10%));
+  --link-color: var(--interactive-accent);
+  --link-unresolved-color: #d9a04e;
+  --text-error: #e05263 !important;
+}
+.theme-dark {
+  --background-secondary: hsl(var(--accent-h), calc(var(--accent-s) / 3), calc(var(--accent-l) / 5));
+  --background-modifier-border: hsla(var(--accent-h), calc(0.5*var(--accent-s)), 60%, 0.25);
+}
+.theme-dark.extra-class {
+  --background-primary: #ff00ff;
+}
+.theme-light {
+  --background-primary: #faf9f5;
+  --background-secondary: #efede6;
+  --text-normal: #1c1d20;
+}
+"
+    let sheet = scan_css(css)
+    assert sheet.has_dark && sheet.has_light
+    let dark = resolve_css(sheet, true)
+    assert dark.theme.ground == ui.Color.srgb(18, 22, 30, 1.0)
+    assert dark.theme.text == rgb(0xe6e8ec)
+    assert dark.theme.danger == rgb(0xe05263)
+    assert dark.theme.missing == rgb(0xd9a04e)
+    assert dark.theme.side != hematite.theme.Theme.base(true).side
+    assert dark.theme.line != hematite.theme.Theme.base(true).line
+    assert dark.theme.accent == (parse_color("hsl(210, 60%, 60%)") ?? rgb(0))
+    assert dark.found.contains("ground") && dark.found.contains("side") && dark.found.contains("accent")
+
+    let light = resolve_css(sheet, false)
+    assert light.theme.ground == rgb(0xfaf9f5)
+    assert light.theme.side == rgb(0xefede6)
+    assert light.theme.text == rgb(0x1c1d20)
+}
+
+test "malformed CSS, circular vars, and division by zero fall back cleanly" {
+    let bad = r"
+@import url('https://example.com/evil.css');
+.theme-dark {
+  --a: var(--b);
+  --b: var(--a);
+  --c: var(--c, #112233);
+  --background-primary: var(--a);
+  --background-secondary: var(--c);
+  --text-normal: hsl(calc(100 / 0), 50%, 50%);
+  --interactive-accent: rgb(not, valid, args);
+  --background-modifier-border: #12345;
+  /* unterminated comment
+"
+    let base = hematite.theme.Theme.base(true)
+    let res = resolve_css(scan_css(bad), true)
+    assert res.theme.ground == base.ground
+    assert res.theme.side == base.side
+    assert res.theme.text == base.text
+    assert res.theme.accent == base.accent
+    assert res.theme.line == base.line
+    assert res.fallback.contains("ground")
+    assert res.fallback.contains("text")
+}
+
+test "missing link stays distinct when theme sets it equal to link colour" {
+    let css = r"
+.theme-dark {
+  --background-primary: #1a1b26;
+  --text-normal: #c0caf5;
+  --text-accent: #7aa2f7;
+  --link-color: var(--text-accent);
+  --link-unresolved-color: var(--text-accent);
+  --link-unresolved-opacity: 0.55;
+}
+"
+    let res = resolve_css(scan_css(css), true)
+    assert hematite.theme.srgb_distance(res.theme.missing, res.theme.link) >= 35.0
+}
+
+test "parses appearance.json with extra fields, accentColor, and malformed input" {
+    let ok = parse_appearance("{\"cssTheme\":\"Minimal\",\"theme\":\"moonstone\",\"accentColor\":\"#2a7ae2\",\"baseFontSize\":16}")
+    assert ok is .Some(ap) && ap.css_theme == "Minimal" && ap.base == .Moonstone && ap.accent == .Some(rgb(0x2a7ae2))
+    assert parse_appearance("{\"theme\":\"obsidian\"}") is .Some(ap2) && ap2.base == .Obsidian && ap2.css_theme == ""
+    assert parse_appearance("{\"cssTheme\":\"../escape\",\"theme\":\"system\"}") is .Some(ap3) && ap3.css_theme == "" && ap3.base == .System
+    assert parse_appearance("{not json") is .None
+    assert parse_appearance("[1, 2, 3]") is .None
+}
+
+test "discovers vault themes, refuses escaping symlinks and oversized files" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hematite-obs")?
+        defer temp.close_quiet()
+        let vault = temp.join("vault")?
+        let outside = temp.join("outside.css")?
+        std.sys.Fs.write_atomic(outside, ".theme-dark { --background-primary: #112233; }\n")?
+
+        std.sys.Fs.make_dir_all("$vault/.obsidian/themes/Good")?
+        std.sys.Fs.write_atomic("$vault/.obsidian/themes/Good/manifest.json", "{\"name\":\"Good Theme\"}")?
+        std.sys.Fs.write_atomic("$vault/.obsidian/themes/Good/theme.css", ".theme-dark { --background-primary: #102030; }\n.theme-light { --background-primary: #f0f2f5; }\n")?
+
+        // A theme whose theme.css is a symlink escaping the vault must be ignored.
+        std.sys.Fs.make_dir_all("$vault/.obsidian/themes/Escape")?
+        std.sys.Fs.symlink(outside, "$vault/.obsidian/themes/Escape/theme.css")?
+
+        // A symlinked theme directory pointing outside must also be ignored.
+        let outside_dir = temp.join("outside-theme")?
+        std.sys.Fs.make_dir_all(outside_dir)?
+        std.sys.Fs.write_atomic("$outside_dir/theme.css", ".theme-dark { --background-primary: #223344; }\n")?
+        std.sys.Fs.symlink(outside_dir, "$vault/.obsidian/themes/EscapeDir")?
+
+        let found = discover(vault)
+        assert found.len() == 1
+        assert found[0].folder == "Good"
+        assert found[0].name == "Good Theme"
+        assert found[0].has_dark && found[0].has_light
+        assert found[0].dark.ground == rgb(0x102030)
+        assert found[0].light.ground == rgb(0xf0f2f5)
+        assert load_theme(vault, "Escape", true) is .None
+        assert load_theme(vault, "EscapeDir", true) is .None
+        assert load_theme(vault, "../outside-theme", true) is .None
+
+        // appearance.json matching obsidian, moonstone, and system.
+        std.sys.Fs.write_atomic("$vault/.obsidian/appearance.json", "{\"cssTheme\":\"Good\",\"theme\":\"system\",\"accentColor\":\"#c8382a\"}")?
+        let (t_dark, miss_d) = match_vault(vault, true)
+        assert miss_d is .None && t_dark.dark && t_dark.ground == rgb(0x102030)
+        let (t_light, miss_l) = match_vault(vault, false)
+        assert miss_l is .None && !t_light.dark && t_light.ground == rgb(0xf0f2f5)
+
+        // An oversized theme.css is refused rather than read into memory.
+        std.sys.Fs.make_dir_all("$vault/.obsidian/themes/Huge")?
+        let big: Vec<u8> = Vec.filled(MAX_CSS_BYTES + 16, ' ')
+        std.sys.Fs.write("$vault/.obsidian/themes/Huge/theme.css", big)?
+        assert load_theme(vault, "Huge", true) is .None
+        assert discover(vault).len() == 1
+    }
+}
+
+test "color-mix mixes opaque and transparent partners" {
+    let half = parse_color("color-mix(in srgb, #000000 50%, #ffffff)")
+    assert half is .Some(c) && ui.linear_to_srgb_u8(c.r) >= 127 && ui.linear_to_srgb_u8(c.r) <= 128
+    let faded = parse_color("color-mix(in srgb, #ffffff 40%, transparent)")
+    assert faded is .Some(f) && std.f32.abs(f.a - 0.4) < 0.02
+}
