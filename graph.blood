@@ -1,6 +1,6 @@
 /// The link graph as something to look at: nodes, a force layout that cools to rest, and a camera.
 /// Pure and deterministic. The same vault always settles into the same picture.
-namespace vein.graph
+namespace hematite.graph
 
 pub struct Node {
     /// The folded path of the note, whether or not it exists, so a node keeps its place when the
@@ -9,7 +9,7 @@ pub struct Node {
     pub title: str
     pub missing: bool
     /// What a click opens, or creates when missing. `.None` when no note could satisfy the link.
-    pub path: Option<vein.path.NotePath>
+    pub path: Option<hematite.path.NotePath>
     /// How many other nodes it is linked with.
     pub degree: u64 = 0
 }
@@ -70,11 +70,11 @@ priv fn Graph.place(move nodes: Vec<Node>, move edges: Vec<Edge>) -> Graph {
 }
 
 /// The whole vault: every note, and one node for each missing note something links to.
-pub fn Graph.whole(ix: vein.index.Index) -> Graph {
+pub fn Graph.whole(ix: hematite.index.Index) -> Graph {
     let nodes: Vec<Node> = []
     let ids: Map<str, u64> = Map.new()
     for note in ix.notes {
-        let key = vein.path.fold(note.path.text().to_owned())
+        let key = hematite.path.fold(note.path.text().to_owned())
         ids.insert(key.clone(), nodes.len())
         nodes.push(Node { key, title: note.path.title().to_owned(), missing: false, path: .Some(note.path.clone()) })
     }
@@ -86,8 +86,8 @@ pub fn Graph.whole(ix: vein.index.Index) -> Graph {
                 .Note(id) => id,
                 .Missing => {
                     let link = ix.notes[from].links[i]
-                    let path = vein.index.missing_path(ix.notes[from].path, link)
-                    let key = if path is .Some(p) { vein.path.fold(p.text().to_owned()) } else { "?${vein.path.fold(link.target)}" }
+                    let path = hematite.index.missing_path(ix.notes[from].path, link)
+                    let key = if path is .Some(p) { hematite.path.fold(p.text().to_owned()) } else { "?${hematite.path.fold(link.target)}" }
                     if ids.get_view_str(key) is .Some(id) { id } else {
                         ids.insert(key.clone(), nodes.len())
                         nodes.push(Node { key, title: if path is .Some(p) { p.title().to_owned() } else { link.target.clone() }, missing: true, path })
@@ -108,7 +108,7 @@ pub fn Graph.whole(ix: vein.index.Index) -> Graph {
 }
 
 /// The note at `path`, its `most` best-linked neighbours, and the links among them.
-pub fn Graph.around(whole: Graph, path: vein.path.NotePath, most: u64) -> Graph {
+pub fn Graph.around(whole: Graph, path: hematite.path.NotePath, most: u64) -> Graph {
     let .Some(center) = whole.find(path) else { return Graph.empty() }
     let near = whole.neighbours(center)
     let picks: Vec<u64> = [i for i in 0..whole.nodes.len() if near[i] && i != center]
@@ -129,7 +129,7 @@ pub fn Graph.around(whole: Graph, path: vein.path.NotePath, most: u64) -> Graph 
     Graph.place(nodes, edges)
 }
 
-pub fn Graph.find(g: Graph, path: vein.path.NotePath) -> Option<u64> {
+pub fn Graph.find(g: Graph, path: hematite.path.NotePath) -> Option<u64> {
     g.nodes.find_index({ n => n.path is .Some(p) && p == path })
 }
 

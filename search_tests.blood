@@ -1,10 +1,10 @@
-namespace vein.search
+namespace hematite.search
 
 /// What `text` finds in `notes`, given as path and text: titles as paths, lines as `path:number:line`.
-priv fn found(notes: Vec<(str, str)>, text: str) -> (Vec<str>, Vec<str>) fails { vein.path.PathRefused } {
-    let list: Vec<vein.index.Note> = []
-    for note in notes { list.push(vein.index.Note.new(vein.path.NotePath.parse(note.0)?, .Some(note.1.clone()))) }
-    let ix = vein.index.Index.new(list, [])
+priv fn found(notes: Vec<(str, str)>, text: str) -> (Vec<str>, Vec<str>) fails { hematite.path.PathRefused } {
+    let list: Vec<hematite.index.Note> = []
+    for note in notes { list.push(hematite.index.Note.new(hematite.path.NotePath.parse(note.0)?, .Some(note.1.clone()))) }
+    let ix = hematite.index.Index.new(list, [])
     let out = find(ix, text)
     let titles = [ix.notes[id].path.text().to_owned() for id in out.titles]
     (titles, ["${ix.notes[line.note].path.text()}:${line.number}:${line.text}" for line in out.lines])

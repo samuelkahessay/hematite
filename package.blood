@@ -1,8 +1,8 @@
 Package {
-    name: "vein"
+    name: "hematite"
     version: "0.1.0"
     toolchain: "0.0.27"
-    entry: "vein.main"
+    entry: "hematite.main"
     // `watch` reads folder events through libc.
     ffi: Ffi {}
     deps: [

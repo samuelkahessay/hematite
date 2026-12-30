@@ -1,9 +1,9 @@
-namespace vein.flow
+namespace hematite.flow
 
-priv fn run(text: str, bold: bool = false) -> vein.page.Run { vein.page.Run { text: text.clone(), look: vein.page.Look { bold } } }
+priv fn run(text: str, bold: bool = false) -> hematite.page.Run { hematite.page.Run { text: text.clone(), look: hematite.page.Look { bold } } }
 
 /// Lines as text, with runs parted by `|`. Bold characters are twice as wide.
-priv fn shown(runs: Vec<vein.page.Run>, width: f32) -> Vec<str> {
+priv fn shown(runs: Vec<hematite.page.Run>, width: f32) -> Vec<str> {
     [std.text.join([r.text.clone() for r in line], "|") for line in lines(runs, width, { _, look => if look.bold { 20.0 } else { 10.0 } })]
 }
 

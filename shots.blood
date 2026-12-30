@@ -1,6 +1,6 @@
 /// Draws the real interface to PNG files without opening a window on screen.
-/// `blood build vein.shots.main -o /tmp/vein-shots && /tmp/vein-shots OUT_DIR`
-namespace vein.shots
+/// `blood build hematite.shots.main -o /tmp/hematite-shots && /tmp/hematite-shots OUT_DIR`
+namespace hematite.shots
 
 priv const GARDEN: str = r"---
 place: north bed
@@ -68,14 +68,14 @@ priv fn fill(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 priv struct Studio {
-    r: ui.app.Runner<ui.app.Main, vein.app.Msg>
-    s: vein.app.State
+    r: ui.app.Runner<ui.app.Main, hematite.app.Msg>
+    s: hematite.app.State
     out: str
 }
 
 /// Sends `msg`, lets the window settle, and keeps going until the graph rests.
-priv fn Studio.send(mut st: Studio, move msg: vein.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
-    vein.window.send(mut st.r, mut st.s, msg)
+priv fn Studio.send(mut st: Studio, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+    hematite.window.send(mut st.r, mut st.s, msg)
     let _ = st.s.near.graph.settle()
     let _ = st.s.whole.graph.settle()
     st.turn(3)
@@ -83,7 +83,7 @@ priv fn Studio.send(mut st: Studio, move msg: vein.app.Msg) needs { ui.WindowHos
 
 priv fn Studio.turn(mut st: Studio, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
     st.r.invalidate(ui.app.MAIN)
-    for _ in 0..turns { let _ = vein.window.turn(mut st.r, mut st.s) }
+    for _ in 0..turns { let _ = hematite.window.turn(mut st.r, mut st.s) }
 }
 
 priv fn Studio.shoot(mut st: Studio, name: str) needs { ui.WindowHost, std.sys.Stdio } fails { std.sys.IoError } {
@@ -93,20 +93,20 @@ priv fn Studio.shoot(mut st: Studio, name: str) needs { ui.WindowHost, std.sys.S
     std.sys.Stdio.write_out("${if ok { "wrote" } else { "FAILED" }} $path\n")?
 }
 
-priv fn open(path: str) -> vein.app.Msg fails { vein.path.PathRefused } { .Follow { goes: .Note { path: vein.path.NotePath.parse(path)?, heading: "" } } }
+priv fn open(path: str) -> hematite.app.Msg fails { hematite.path.PathRefused } { .Follow { goes: .Note { path: hematite.path.NotePath.parse(path)?, heading: "" } } }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, vein.path.PathRefused } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, hematite.path.PathRefused } {
     let out = std.sys.Env.arg(0) ?? "."
     std.sys.Fs.make_dir_all(out)?
-    let temp = std.r#test.TempDir.with_prefix("vein-shots")?
+    let temp = std.r#test.TempDir.with_prefix("hematite-shots")?
     defer temp.close_quiet()
     let vault = temp.join("Allotment")?
     std.sys.Fs.create_dir(vault)?
     fill(vault)?
     provide { ui.WindowHost, ui.desktop.Host.Memory } {
-        let st = Studio { r: ui.app.Runner.open_headless(.Retina2x), s: vein.app.State.new(), out }
+        let st = Studio { r: ui.app.Runner.open_headless(.Retina2x), s: hematite.app.State.new(), out }
         defer st.r.close()
-        vein.window.fonts(mut st.r)
+        hematite.window.fonts(mut st.r)
         st.r.set_idle_wait_ms(1)
         st.turn(3)
         st.shoot("1-empty")?
@@ -131,13 +131,13 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
 
         st.send(open("Plans/A name long enough to run past the edge of the sidebar.md")?)
         st.shoot("12-long-name")?
-        st.send(.Follow { goes: .Note { path: vein.path.NotePath.parse("Garden log.md")?, heading: "yields" } })
+        st.send(.Follow { goes: .Note { path: hematite.path.NotePath.parse("Garden log.md")?, heading: "yields" } })
         st.turn(3)
         st.shoot("8-heading")?
 
-        st.send(.Ask { ask: .Choose { item: .Folder { path: vein.path.FolderPath.parse("Plans")? }, x: 90.0, y: 128.0 } })
+        st.send(.Ask { ask: .Choose { item: .Folder { path: hematite.path.FolderPath.parse("Plans")? }, x: 90.0, y: 128.0 } })
         st.shoot("5-actions")?
-        st.send(.Ask { ask: .Rename { item: .Note { path: vein.path.NotePath.parse("Soil.md")? } } })
+        st.send(.Ask { ask: .Rename { item: .Note { path: hematite.path.NotePath.parse("Soil.md")? } } })
         st.shoot("6-rename")?
         st.send(.Name { text: "Earth" })
         st.send(.Answer { folder: .None })
@@ -147,15 +147,15 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         st.shoot("7-graph")?
 
         let big = temp.join("Big")?
-        for note in vein.bench.sample(600)?.notes {
+        for note in hematite.bench.sample(600)?.notes {
             std.sys.Fs.make_dir_all("$big/${note.path.folder().text()}")?
             std.sys.Fs.write_atomic("$big/${note.path.text()}", note.text ?? "")?
         }
         st.s.open_vault(big)
         st.send(.ToggleGraph)
         st.shoot("10-graph-600")?
-        let size = vein.graph.Size { w: 960.0, h: 734.0 }
-        st.send(.Graph { which: .Whole, size, act: .Zoom { at: vein.graph.Point { x: 480.0, y: 367.0 }, factor: 2.2 } })
+        let size = hematite.graph.Size { w: 960.0, h: 734.0 }
+        st.send(.Graph { which: .Whole, size, act: .Zoom { at: hematite.graph.Point { x: 480.0, y: 367.0 }, factor: 2.2 } })
         st.s.whole.hover = .Some(4)
         st.turn(3)
         st.shoot("11-graph-hover")?

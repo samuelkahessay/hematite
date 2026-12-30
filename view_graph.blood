@@ -1,17 +1,17 @@
 /// Draws a graph and turns the pointer into graph actions.
-namespace vein.view
+namespace hematite.view
 
 priv const DIMMED: f32 = 0.16
 priv const LABEL_W: f32 = 190.0
 priv const LABEL_MAX: u64 = 30
 
 /// The graph in a box of `size`. `current` is the open note's node.
-pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.Which, pane: vein.graph.Pane, current: Option<u64>, size: vein.graph.Size) {
+pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hematite.app.Which, pane: hematite.graph.Pane, current: Option<u64>, size: hematite.graph.Size) {
     let g = pane.graph
     let camera = pane.view(size)
     let near = if pane.hover is .Some(node) && node < g.nodes.len() { g.neighbours(node) } else { [] }
     if pane.hover is .Some(node) && node < near.len() { near[node] = true }
-    let at = [camera.to_view(size, vein.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
+    let at = [camera.to_view(size, hematite.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
     let clip = v.style(ui.Style { clip_children: true })
     let whole = ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: clip }
     v.stack(key, whole) { mut v =>
@@ -35,7 +35,7 @@ pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.
                 if shown < 0.05 || at[i].x < 0.0 || at[i].y < 0.0 || at[i].x > size.w || at[i].y > size.h { continue }
                 let font = ui.Font.sized(11.0, if strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                 font.align = .Center
-                let ink = if g.nodes[i].missing { vein.look.MISSING } else if strong { vein.look.TEXT } else { vein.look.SOFT }
+                let ink = if g.nodes[i].missing { hematite.look.MISSING } else if strong { hematite.look.TEXT } else { hematite.look.SOFT }
                 let below = at[i].y + camera.dot(g.nodes[i].degree) + 3.0
                 let _ = v.paint_text(short(g.nodes[i].title), ui.PaintText { at: ui.Rect.new(at[i].x - LABEL_W / 2.0, below, LABEL_W, 16.0), color: ink.with_alpha(shown), font })
             }
@@ -45,9 +45,9 @@ pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.
     for node in g.nodes { if node.missing { missing += 1 } }
     v.describe_label("$name: ${g.nodes.len() - missing} notes, $missing missing, ${g.edges.len()} links")
     v.on_input { move e =>
-        let room = vein.graph.Size { w: e.rect.w, h: e.rect.h }
-        let here = vein.graph.Point { x: e.x, y: e.y }
-        let act: vein.graph.Act = match e.kind {
+        let room = hematite.graph.Size { w: e.rect.w, h: e.rect.h }
+        let here = hematite.graph.Point { x: e.x, y: e.y }
+        let act: hematite.graph.Act = match e.kind {
             .Down { button: .Left, .. } => .Press { at: here },
             .Move => {
                 // Moving over empty space changes nothing worth drawing again.
@@ -65,13 +65,13 @@ pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.
 }
 
 /// One thin quad per edge, as two triangles.
-priv fn edge_tris(g: vein.graph.Graph, at: Vec<vein.graph.Point>, hover: Option<u64>, zoom: f32) -> Vec<ui.engine.TriInst> {
+priv fn edge_tris(g: hematite.graph.Graph, at: Vec<hematite.graph.Point>, hover: Option<u64>, zoom: f32) -> Vec<ui.engine.TriInst> {
     let out: Vec<ui.engine.TriInst> = Vec.with_capacity(g.edges.len() * 2)
     let half = std.f32.clamp(0.55 * std.f32.sqrt(zoom), 0.4, 1.0)
     for edge in g.edges {
         let (a, b) = (at[edge.a], at[edge.b])
         let lit = hover is .Some(node) && (edge.a == node || edge.b == node)
-        let ink = if lit { vein.look.ACCENT } else { vein.look.SOFT }
+        let ink = if lit { hematite.look.ACCENT } else { hematite.look.SOFT }
         let alpha: f32 = if lit { 0.85 } else if hover is .None { 0.32 } else { 0.10 }
         let (dx, dy) = (b.x - a.x, b.y - a.y)
         let length = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
@@ -84,12 +84,12 @@ priv fn edge_tris(g: vein.graph.Graph, at: Vec<vein.graph.Point>, hover: Option<
 }
 
 /// A note is a filled dot. A missing note is a hollow ring.
-priv fn node_mark(node: vein.graph.Node, at: vein.graph.Point, r: f32, current: bool, hovered: bool, alpha: f32) -> ui.PaintRect {
+priv fn node_mark(node: hematite.graph.Node, at: hematite.graph.Point, r: f32, current: bool, hovered: bool, alpha: f32) -> ui.PaintRect {
     let grown = if hovered { r + 1.5 } else { r }
-    let ink = if node.missing { vein.look.MISSING } else if current || hovered { vein.look.ACCENT } else { NODE }
+    let ink = if node.missing { hematite.look.MISSING } else if current || hovered { hematite.look.ACCENT } else { NODE }
     ui.PaintRect {
         at: ui.Rect.new(at.x - grown, at.y - grown, grown * 2.0, grown * 2.0)
-        fill: if node.missing { vein.look.GROUND } else { ink.with_alpha(alpha) }
+        fill: if node.missing { hematite.look.GROUND } else { ink.with_alpha(alpha) }
         radius: grown
         border_w: if node.missing { std.f32.clamp(grown * 0.35, 1.0, 2.0) } else { 0.0 }
         border_color: ink.with_alpha(alpha)

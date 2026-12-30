@@ -1,14 +1,14 @@
-namespace vein.page
+namespace hematite.page
 
-priv fn sample_index() -> vein.index.Index fails { vein.path.PathRefused } {
-    let notes = [vein.index.Note.new(vein.path.NotePath.parse(path)?, .Some("")) for path in ["here.md", "Note.md", "sub/Deep.md"]]
-    vein.index.Index.new(notes, ["pic.png"])
+priv fn sample_index() -> hematite.index.Index fails { hematite.path.PathRefused } {
+    let notes = [hematite.index.Note.new(hematite.path.NotePath.parse(path)?, .Some("")) for path in ["here.md", "Note.md", "sub/Deep.md"]]
+    hematite.index.Index.new(notes, ["pic.png"])
 }
 
 /// A page as text: styles and link targets in a compact, readable form.
-priv fn shown(source: str) -> str fails { vein.path.PathRefused } {
+priv fn shown(source: str) -> str fails { hematite.path.PathRefused } {
     let out: Vec<str> = []
-    for block in parse(source, sample_index()?, vein.path.NotePath.parse("here.md")?) {
+    for block in parse(source, sample_index()?, hematite.path.NotePath.parse("here.md")?) {
         let line = ""
         for lead in block.leads { line.push(if lead is .Quote { "> " } else { "  " }) }
         match block.marker {
@@ -101,7 +101,7 @@ test "inline styles and links" {
 }
 
 test "a link's heading is found however it is spelled" {
-    let blocks = parse("# Plan\n\n## Next *steps*!\n\ntext\n\n## Été 2027\n", vein.index.Index.new([], []), vein.path.NotePath.parse("a.md")?)
+    let blocks = parse("# Plan\n\n## Next *steps*!\n\ntext\n\n## Été 2027\n", hematite.index.Index.new([], []), hematite.path.NotePath.parse("a.md")?)
     for (heading, want) in [("Next steps!", Option<u64>.Some(1)), ("next-steps", .Some(1)), ("Plan#Next steps", .Some(1)), ("ÉTÉ 2027", .Some(3)), ("Nowhere", .None), ("", .None)] {
         assert heading_at(blocks, heading) == want
     }

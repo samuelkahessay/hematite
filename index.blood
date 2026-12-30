@@ -1,17 +1,17 @@
 /// What links to what. Pure: the vault hands in the files, and renames come back as edits.
-namespace vein.index
+namespace hematite.index
 
 pub struct Note {
-    pub path: vein.path.NotePath
+    pub path: hematite.path.NotePath
     /// `.None` when the file is not valid UTF-8: the note exists, but has no links and is never written.
     pub text: Option<str>
-    pub links: Vec<vein.links.Link> = []
+    pub links: Vec<hematite.links.Link> = []
     /// The file's metadata when `text` was read, so a rescan can skip files that did not change.
     pub seen: Option<std.sys.Stat> = .None
 }
 
-pub fn Note.new(move path: vein.path.NotePath, move text: Option<str>, seen: Option<std.sys.Stat> = .None) -> Note {
-    let links = if text is .Some(source) { vein.links.scan(source) } else { [] }
+pub fn Note.new(move path: hematite.path.NotePath, move text: Option<str>, seen: Option<std.sys.Stat> = .None) -> Note {
+    let links = if text is .Some(source) { hematite.links.scan(source) } else { [] }
     Note { path, text, links, seen }
 }
 
@@ -48,8 +48,8 @@ priv fn Names.new(move texts: Vec<str>) -> Names {
     let paths: Map<str, Vec<u64>> = Map.new()
     let names: Map<str, Vec<u64>> = Map.new()
     for id in 0..texts.len() {
-        paths.push_entry(vein.path.fold(texts[id]), id)
-        names.push_entry(vein.path.fold(name_of(texts[id])), id)
+        paths.push_entry(hematite.path.fold(texts[id]), id)
+        names.push_entry(hematite.path.fold(name_of(texts[id])), id)
     }
     Names { texts, paths, names }
 }
@@ -57,7 +57,7 @@ priv fn Names.new(move texts: Vec<str>) -> Names {
 /// The file at exactly `path`. Two paths that differ only by case can exist on a case-sensitive
 /// disk, and then the one typed exactly wins.
 priv fn Names.at(n: Names, path: str) -> Option<u64> {
-    let .Some(ids) = n.paths.get_view_str(vein.path.fold(path)) else { return .None }
+    let .Some(ids) = n.paths.get_view_str(hematite.path.fold(path)) else { return .None }
     for id in ids {
         if n.texts[id] == path { return .Some(id) }
     }
@@ -66,7 +66,7 @@ priv fn Names.at(n: Names, path: str) -> Option<u64> {
 
 /// The file called `name`: the one in `folder` first, then the shortest path, then alphabetical.
 priv fn Names.called(n: Names, name: str, folder: str) -> Option<u64> {
-    let .Some(ids) = n.names.get_view_str(vein.path.fold(name)) else { return .None }
+    let .Some(ids) = n.names.get_view_str(hematite.path.fold(name)) else { return .None }
     let best = ids[0]
     for id in ids {
         if n.closer(id, best, folder) { best = id }
@@ -81,7 +81,7 @@ priv fn Names.closer(n: Names, a: u64, b: u64, folder: str) -> bool {
     if here_x != here_y { return here_x }
     let size = std.text.char_count(x).cmp(std.text.char_count(y))
     if size != .Equal { return size == .Less }
-    let order = vein.path.fold(x).cmp(vein.path.fold(y))
+    let order = hematite.path.fold(x).cmp(hematite.path.fold(y))
     if order != .Equal { order == .Less } else { x < y }
 }
 
@@ -117,7 +117,7 @@ pub fn Index.empty() -> Index { Index.new([], []) }
 
 /// Replaces one note's text. Paths stay as they are, so only this note's links resolve again.
 pub fn Index.set_text(mut ix: Index, id: u64, move text: str, seen: Option<std.sys.Stat>) {
-    ix.notes[id].links = vein.links.scan(text)
+    ix.notes[id].links = hematite.links.scan(text)
     ix.notes[id].text = .Some(text)
     ix.notes[id].seen = seen
     ix.targets[id] = ix.resolve_all(id)
@@ -139,7 +139,7 @@ priv fn Index.resolve_all(ix: Index, id: u64) -> Vec<Target> {
 }
 
 /// Where `link`, written in the note at `from`, leads.
-pub fn Index.resolve(ix: Index, from: vein.path.NotePath, link: vein.links.Link) -> Target {
+pub fn Index.resolve(ix: Index, from: hematite.path.NotePath, link: hematite.links.Link) -> Target {
     if link.target.len == 0 {
         return if ix.id_of(from) is .Some(id) { .Note(id) } else { .Nothing }
     }
@@ -148,7 +148,7 @@ pub fn Index.resolve(ix: Index, from: vein.path.NotePath, link: vein.links.Link)
 }
 
 /// The note at exactly this path.
-pub fn Index.id_of(ix: Index, path: vein.path.NotePath) -> Option<u64> {
+pub fn Index.id_of(ix: Index, path: hematite.path.NotePath) -> Option<u64> {
     let .Some(id) = ix.note_names.at(path.link_text().to_owned()) else { return .None }
     if ix.notes[id].path == path { .Some(id) } else { .None }
 }
@@ -160,23 +160,23 @@ pub fn Index.named(ix: Index, typed: str) -> Vec<u64> {
     let full = unrooted(typed)
     let short = without_md(full).to_owned()
     let bare = !std.text.contains(typed, "/")
-    let there = ix.note_names.paths.get_cloned(vein.path.fold(short)) ?? []
+    let there = ix.note_names.paths.get_cloned(hematite.path.fold(short)) ?? []
     if there.is_empty() || (bare && short == full) {
-        return if bare { ix.note_names.names.get_cloned(vein.path.fold(short)) ?? [] } else { [] }
+        return if bare { ix.note_names.names.get_cloned(hematite.path.fold(short)) ?? [] } else { [] }
     }
     let exact = [id for id in there if ix.notes[id].path.text() == full || ix.notes[id].path.link_text() == full]
     if exact.len() == 1 { exact } else { there }
 }
 
 priv fn without_md(path: str) -> view str {
-    if vein.path.is_note_name(path) { path[0..path.len - 3] } else { path[0..path.len] }
+    if hematite.path.is_note_name(path) { path[0..path.len - 3] } else { path[0..path.len] }
 }
 
 /// `typed` without the slash that may stand for the vault root.
 priv fn unrooted(typed: str) -> str { typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len].clone() }
 
 /// A wiki target is a vault path or, with no slash, a file name.
-priv fn find_wiki(notes: Names, files: Names, folder: vein.path.FolderPath, typed: str) -> Target {
+priv fn find_wiki(notes: Names, files: Names, folder: hematite.path.FolderPath, typed: str) -> Target {
     let full = unrooted(typed)
     let bare = !std.text.contains(typed, "/")
     let short = without_md(full).to_owned()
@@ -188,11 +188,11 @@ priv fn find_wiki(notes: Names, files: Names, folder: vein.path.FolderPath, type
 }
 
 /// A Markdown target is a path from the note's own folder.
-priv fn find_relative(notes: Names, files: Names, folder: vein.path.FolderPath, typed: str) -> Target {
-    let note = vein.path.is_note_name(typed)
+priv fn find_relative(notes: Names, files: Names, folder: hematite.path.FolderPath, typed: str) -> Target {
+    let note = hematite.path.is_note_name(typed)
     let miss: Target = if note { .Missing } else { .Nothing }
     // `.None` is outside the vault, so nothing here can match.
-    let .Some(path) = vein.path.resolve(folder, typed) else { return miss }
+    let .Some(path) = hematite.path.resolve(folder, typed) else { return miss }
     if note {
         if notes.at(without_md(path).to_owned()) is .Some(id) { return .Note(id) }
     } else if files.at(path) is .Some(id) {
@@ -203,14 +203,14 @@ priv fn find_relative(notes: Names, files: Names, folder: vein.path.FolderPath, 
 
 /// The note that would satisfy a missing link: where it says, or the vault root for a bare name.
 /// `.None` when the link names a place outside the vault or a name no note can have.
-pub fn missing_path(from: vein.path.NotePath, link: vein.links.Link) -> Option<vein.path.NotePath> {
+pub fn missing_path(from: hematite.path.NotePath, link: hematite.links.Link) -> Option<hematite.path.NotePath> {
     let path = if link.style is .Wiki {
         "${without_md(unrooted(link.target))}.md"
     } else {
-        let .Some(path) = vein.path.resolve(from.folder(), link.target) else { return .None }
+        let .Some(path) = hematite.path.resolve(from.folder(), link.target) else { return .None }
         path
     }
-    match try vein.path.NotePath.parse(path) {
+    match try hematite.path.NotePath.parse(path) {
         .Ok(note) => .Some(note),
         .Err(_) => .None,
     }
@@ -236,7 +236,7 @@ pub fn Index.edges(ix: Index) -> Vec<(str, str)> {
 }
 
 /// The line of `text` around `span`, without its indent, list or quote marks.
-pub fn context(text: str, span: vein.links.Span) -> str {
+pub fn context(text: str, span: hematite.links.Span) -> str {
     let start = std.text.rskip_bytes(text, span.start) { b => b != '\n' }
     let end = std.text.find_byte_in(text, span.end, text.len, '\n')
     while start < span.start && (text.byte(start) == '>' || text.byte(start) == '#' || std.text.is_ascii_space(text.byte(start))) { start += 1 }
@@ -246,19 +246,19 @@ pub fn context(text: str, span: vein.links.Span) -> str {
 /// A note or folder changing place.
 @derive(Eq, Show)
 pub enum Move {
-    Note { from: vein.path.NotePath, to: vein.path.NotePath }
-    Folder { from: vein.path.FolderPath, to: vein.path.FolderPath }
+    Note { from: hematite.path.NotePath, to: hematite.path.NotePath }
+    Folder { from: hematite.path.FolderPath, to: hematite.path.FolderPath }
 }
 
 /// Where the file at `path` is once the move is done.
 pub fn Move.apply(m: Move, path: str) -> str {
     match m {
         .Note { from, to } => if path == from.text() { to.text().to_owned() } else { path.clone() },
-        .Folder { from, to } => if from.holds(path) { vein.path.rebase(path, from, to) } else { path.clone() },
+        .Folder { from, to } => if from.holds(path) { hematite.path.rebase(path, from, to) } else { path.clone() },
     }
 }
 
-pub fn Move.apply_note(m: Move, path: vein.path.NotePath) -> vein.path.NotePath {
+pub fn Move.apply_note(m: Move, path: hematite.path.NotePath) -> hematite.path.NotePath {
     match m {
         .Note { from, to } => if path == from { to.clone() } else { path.clone() },
         .Folder { from, to } => path.rebase(from, to),
@@ -286,29 +286,29 @@ priv struct After {
 }
 
 /// True when `typed`, written in `folder`, reaches `target`, whose file is now at `to`.
-priv fn After.leads(a: After, style: vein.links.Style, folder: vein.path.FolderPath, typed: str, target: Target, to: str) -> bool {
+priv fn After.leads(a: After, style: hematite.links.Style, folder: hematite.path.FolderPath, typed: str, target: Target, to: str) -> bool {
     if style is .Wiki { return find_wiki(a.notes, a.files, folder, typed) == target }
     // A missing target has no id to compare, but its relative path still names a place.
-    if target is .Missing { return vein.path.resolve(folder, typed) == .Some(to.clone()) }
+    if target is .Missing { return hematite.path.resolve(folder, typed) == .Some(to.clone()) }
     find_relative(a.notes, a.files, folder, typed) == target
 }
 
 /// The new text for a link's path, in the style it was written, or `.None` when none works.
-priv fn After.spell(a: After, link: vein.links.Link, folder: vein.path.FolderPath, target: Target, to: str) -> Option<str> {
+priv fn After.spell(a: After, link: hematite.links.Link, folder: hematite.path.FolderPath, target: Target, to: str) -> Option<str> {
     let rooted = std.text.starts_with(link.target, "/")
     let angle = match link.style {
         .Wiki => {
-            let full = if target is .Note(_) && !vein.path.is_note_name(link.target) { without_md(to).to_owned() } else { to.clone() }
+            let full = if target is .Note(_) && !hematite.path.is_note_name(link.target) { without_md(to).to_owned() } else { to.clone() }
             let name = name_of(full).to_owned()
-            if !std.text.contains(link.target, "/") && vein.links.spells(name) && a.leads(.Wiki, folder, name, target, to) { return .Some(name) }
+            if !std.text.contains(link.target, "/") && hematite.links.spells(name) && a.leads(.Wiki, folder, name, target, to) { return .Some(name) }
             if rooted { full = "/$full" }
-            return if vein.links.spells(full) && a.leads(.Wiki, folder, full, target, to) { .Some(full) } else { .None }
+            return if hematite.links.spells(full) && a.leads(.Wiki, folder, full, target, to) { .Some(full) } else { .None }
         }
         .Inline { angle } | .Definition { angle } => angle,
     }
-    let path = if rooted { "/$to" } else { vein.path.relative(folder, to) }
+    let path = if rooted { "/$to" } else { hematite.path.relative(folder, to) }
     if std.text.starts_with(link.target, "./") && !std.text.starts_with(path, "../") { path = "./$path" }
-    .Some(vein.links.encode_path(path, angle))
+    .Some(hematite.links.encode_path(path, angle))
 }
 
 /// The edits that keep every link to a moved file, and every relative link inside a moved note,
@@ -324,7 +324,7 @@ pub fn Index.plan(ix: Index, m: Move) -> Plan {
     for id in 0..ix.notes.len() {
         let .Some(text) = ix.notes[id].text else { continue }
         let folder = moved[id].folder()
-        let changes: Vec<(vein.links.Span, str)> = []
+        let changes: Vec<(hematite.links.Span, str)> = []
         let stuck = false
         for i in 0..ix.targets[id].len() {
             let link = ix.notes[id].links[i]
@@ -344,21 +344,21 @@ pub fn Index.plan(ix: Index, m: Move) -> Plan {
 
 /// The vault path `link` must reach after the move, or `.None` when it is to be left alone: a
 /// wiki link to something that stays, or a Markdown link with neither end moving.
-priv fn Index.place_after(ix: Index, m: Move, moved: Vec<vein.path.NotePath>, from: u64, link: vein.links.Link, target: Target) -> Option<str> {
+priv fn Index.place_after(ix: Index, m: Move, moved: Vec<hematite.path.NotePath>, from: u64, link: hematite.links.Link, target: Target) -> Option<str> {
     if link.target.len == 0 { return .None }
     let home = ix.notes[from].path
     let old = match target {
         .Note(id) => ix.notes[id].path.text().to_owned(),
         .File(id) => ix.files[id].clone(),
         .Nothing => return .None,
-        .Missing => if link.style is .Wiki { return .None } else { vein.path.resolve(home.folder(), link.target)? },
+        .Missing => if link.style is .Wiki { return .None } else { hematite.path.resolve(home.folder(), link.target)? },
     }
     let to = m.apply(old)
     if to != old || !(link.style is .Wiki) && moved[from] != home { .Some(to) } else { .None }
 }
 
 /// `text` with each span replaced. Spans do not overlap.
-priv fn splice(text: str, changes: Vec<(vein.links.Span, str)>) -> str {
+priv fn splice(text: str, changes: Vec<(hematite.links.Span, str)>) -> str {
     let order = changes.clone()
     order.sort_by { a, b => a.0.start.cmp(b.0.start) }
     let out = std.text.Builder.with_capacity(text.len + 64)

@@ -1,5 +1,5 @@
 /// Draws a note for reading.
-namespace vein.view
+namespace hematite.view
 
 /// The type of one kind of block.
 @derive(Copy)
@@ -9,7 +9,7 @@ priv struct Type {
     /// Space above and below the block.
     above: f32
     below: f32
-    color: ui.Color = vein.look.TEXT
+    color: ui.Color = hematite.look.TEXT
     bold: bool = false
 }
 
@@ -28,7 +28,7 @@ priv fn heading_type(level: u64) -> Type {
         2 => Type { size: 22.0, line: 30.0, above: 18.0, below: 10.0, bold: true },
         3 => Type { size: 18.0, line: 26.0, above: 14.0, below: 8.0, bold: true },
         4 => Type { size: 16.0, line: 24.0, above: 10.0, below: 6.0, bold: true },
-        _ => Type { size: 14.0, line: 22.0, above: 10.0, below: 6.0, color: vein.look.SOFT, bold: true },
+        _ => Type { size: 14.0, line: 22.0, above: 10.0, below: 6.0, color: hematite.look.SOFT, bold: true },
     }
 }
 
@@ -38,18 +38,18 @@ priv struct Ruler { widths: Map<str, f32> }
 
 priv fn ruler_key(s: view str, font: ui.Font) -> str { "${font.face} ${font.size_pt} $s" }
 
-priv fn run_font(t: Type, look: vein.page.Look) -> ui.Font {
-    let face = vein.look.face(vein.page.Look { bold: look.bold || t.bold, ..look })
+priv fn run_font(t: Type, look: hematite.page.Look) -> ui.Font {
+    let face = hematite.look.face(hematite.page.Look { bold: look.bold || t.bold, ..look })
     ui.Font.sized(if look.ink is .Code { t.size * 0.88 } else { t.size }, face)
 }
 
 /// Measures every character of `runs` it has not seen yet.
-priv fn Ruler.learn(mut r: Ruler, mut v: ui.View<vein.app.Msg>, runs: Vec<vein.page.Run>, t: Type) {
+priv fn Ruler.learn(mut r: Ruler, mut v: ui.View<hematite.app.Msg>, runs: Vec<hematite.page.Run>, t: Type) {
     for run in runs {
         let font = run_font(t, run.look)
         let at: u64 = 0
         while at < run.text.len {
-            let next = vein.editor.cluster_end(run.text, at)
+            let next = hematite.editor.cluster_end(run.text, at)
             let key = ruler_key(run.text[at..next], font)
             if !r.widths.contains(key) { r.widths.insert(key, v.measure_text(run.text[at..next], font)) }
             at = next
@@ -57,26 +57,26 @@ priv fn Ruler.learn(mut r: Ruler, mut v: ui.View<vein.app.Msg>, runs: Vec<vein.p
     }
 }
 
-priv fn Ruler.of(r: Ruler, s: view str, look: vein.page.Look, t: Type) -> f32 { r.widths.lookup_str(ruler_key(s, run_font(t, look))) ?? t.size * 0.6 }
+priv fn Ruler.of(r: Ruler, s: view str, look: hematite.page.Look, t: Type) -> f32 { r.widths.lookup_str(ruler_key(s, run_font(t, look))) ?? t.size * 0.6 }
 
 /// The whole page, `width` points wide.
-pub fn page(mut v: ui.View<vein.app.Msg>, blocks: Vec<vein.page.Block>, width: f32) {
+pub fn page(mut v: ui.View<hematite.app.Msg>, blocks: Vec<hematite.page.Block>, width: f32) {
     let ruler = Ruler { widths: Map.new() }
     for i in 0..blocks.len() {
-        let after: Vec<vein.page.Lead> = if i + 1 < blocks.len() { blocks[i + 1].leads.clone() } else { [] }
+        let after: Vec<hematite.page.Lead> = if i + 1 < blocks.len() { blocks[i + 1].leads.clone() } else { [] }
         block(mut v, mut ruler, blocks[i], after, i, width)
     }
 }
 
 /// A tight list is close-set inside, with the usual space after its last item.
-priv fn type_of(b: vein.page.Block, after: Vec<vein.page.Lead>) -> Type {
+priv fn type_of(b: hematite.page.Block, after: Vec<hematite.page.Lead>) -> Type {
     match b.content {
         .Heading { level, .. } => heading_type(level),
         _ => if b.tight && after.contains(.Item) { TIGHT } else { BODY },
     }
 }
 
-priv fn block(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, b: vein.page.Block, after: Vec<vein.page.Lead>, i: u64, width: f32) {
+priv fn block(mut v: ui.View<hematite.app.Msg>, mut ruler: Ruler, b: hematite.page.Block, after: Vec<hematite.page.Lead>, i: u64, width: f32) {
     let t = type_of(b, after)
     // Inside a quote the space below belongs to the block, so the bar beside it has no gaps.
     let quoted = b.leads.len() > 0 && b.leads[0] is .Quote && after.len() > 0 && after[0] is .Quote
@@ -88,7 +88,7 @@ priv fn block(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, b: vein.page.Block
         for d in 0..b.leads.len() {
             match b.leads[d] {
                 .Quote => v.col_ix(d, ui.Box { w: .Fixed { pt: QUOTE_W }, h: .Fill }) { mut v =>
-                    v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(vein.look.LINE), radius: 1.5 }) })
+                    v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(hematite.look.LINE), radius: 1.5 }) })
                 },
                 .Item => v.row_ix(d, ui.Box { w: .Fixed { pt: INDENT }, h: .Fixed { pt: t.line }, align: .Center }) { mut v =>
                     if d + 1 == b.leads.len() && b.marker is .Some(marker) { mark(mut v, marker, t) }
@@ -101,70 +101,70 @@ priv fn block(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, b: vein.page.Block
     }
 }
 
-priv fn mark(mut v: ui.View<vein.app.Msg>, marker: vein.page.Marker, t: Type) {
+priv fn mark(mut v: ui.View<hematite.app.Msg>, marker: hematite.page.Marker, t: Type) {
     match marker {
         .Bullet => {
             v.spacer("in", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 })
-            v.rect("dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(vein.look.SOFT), radius: 2.5 }) })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(hematite.look.SOFT), radius: 2.5 }) })
         }
         .Number { n } => {
             let font = ui.Font.sized(t.size - 1.0, ui.FACE_REGULAR)
-            v.text("number", "$n.", v.style(ui.Style { font, color: .Some(vein.look.SOFT) }))
+            v.text("number", "$n.", v.style(ui.Style { font, color: .Some(hematite.look.SOFT) }))
         }
         .Task { done } => {
-            let ink = if done { vein.look.ACCENT } else { vein.look.SOFT }
+            let ink = if done { hematite.look.ACCENT } else { hematite.look.SOFT }
             v.system_symbol("task", if done { "checkmark.square.fill" } else { "square" }, 17.0, 14.0, 0, .Color { color: ink })
             v.describe_label(if done { "Done" } else { "Not done" })
         }
     }
 }
 
-priv fn content(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, c: vein.page.Content, t: Type, width: f32) {
+priv fn content(mut v: ui.View<hematite.app.Msg>, mut ruler: Ruler, c: hematite.page.Content, t: Type, width: f32) {
     match c {
         .Heading { runs, .. } => paragraph(mut v, mut ruler, runs, t, width, true),
         .Text { runs } => paragraph(mut v, mut ruler, runs, t, width, false),
         .Code { text } => boxed(mut v) { mut v =>
             let font = ui.Font.sized(CODE_PT, ui.FACE_MONO)
             font.line_height = CODE_LINE
-            v.text_box("code", if text.len == 0 { " " } else { text }, .Fill, .Hug, v.style(ui.Style { font, color: .Some(vein.look.TEXT) }))
+            v.text_box("code", if text.len == 0 { " " } else { text }, .Fill, .Hug, v.style(ui.Style { font, color: .Some(hematite.look.TEXT) }))
         },
-        .Rule => v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(vein.look.LINE) }) }),
+        .Rule => v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(hematite.look.LINE) }) }),
         .Table { columns, rows } => table(mut v, mut ruler, columns, rows, width),
         .Properties { runs } => boxed(mut v) { mut v =>
-            paragraph(mut v, mut ruler, runs, Type { size: 13.5, line: 20.0, above: 0.0, below: 0.0, color: vein.look.SOFT }, width - 28.0, false)
+            paragraph(mut v, mut ruler, runs, Type { size: 13.5, line: 20.0, above: 0.0, below: 0.0, color: hematite.look.SOFT }, width - 28.0, false)
             v.describe_label("Properties")
         },
     }
 }
 
 /// A quiet panel for code and properties.
-priv fn boxed(mut v: ui.View<vein.app.Msg>, body: |mut ui.View<vein.app.Msg>| -> ()) {
-    let panel = v.style(ui.Style { bg: .Some(vein.look.SIDE), radius: 6.0, border: .Some(vein.look.LINE), border_w: 1.0 })
+priv fn boxed(mut v: ui.View<hematite.app.Msg>, body: |mut ui.View<hematite.app.Msg>| -> ()) {
+    let panel = v.style(ui.Style { bg: .Some(hematite.look.SIDE), radius: 6.0, border: .Some(hematite.look.LINE), border_w: 1.0 })
     v.col("box", ui.Box { style: panel, pad: ui.Insets.xy(14.0, 11.0) }) { mut v => body(mut v) }
 }
 
-priv fn paragraph(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, runs: Vec<vein.page.Run>, t: Type, width: f32, heading: bool) {
+priv fn paragraph(mut v: ui.View<hematite.app.Msg>, mut ruler: Ruler, runs: Vec<hematite.page.Run>, t: Type, width: f32, heading: bool) {
     ruler.learn(mut v, runs, t)
-    let lines = vein.flow.lines(runs, width, { s, look => ruler.of(s, look, t) })
+    let lines = hematite.flow.lines(runs, width, { s, look => ruler.of(s, look, t) })
     for i in 0..lines.len() { line(mut v, lines[i], t, i, .Start, heading) }
 }
 
 /// One line of text: a row of runs, each in its own look.
-priv fn line(mut v: ui.View<vein.app.Msg>, runs: Vec<vein.page.Run>, t: Type, i: u64, justify: ui.Justify, heading: bool) {
+priv fn line(mut v: ui.View<hematite.app.Msg>, runs: Vec<hematite.page.Run>, t: Type, i: u64, justify: ui.Justify, heading: bool) {
     v.row_ix(i, ui.Box { h: .Fixed { pt: t.line }, align: .Center, justify }) { mut v =>
         for r in 0..runs.len() { run_text(mut v, runs[r], t, r, heading) }
     }
 }
 
-priv fn run_text(mut v: ui.View<vein.app.Msg>, run: vein.page.Run, t: Type, i: u64, heading: bool) {
+priv fn run_text(mut v: ui.View<hematite.app.Msg>, run: hematite.page.Run, t: Type, i: u64, heading: bool) {
     let ink = match run.goes {
-        .Nowhere => if run.look.ink is .Image { vein.look.SOFT } else { t.color },
-        .Missing { .. } => vein.look.MISSING,
-        .Note { .. } | .Web { .. } => vein.look.ACCENT,
+        .Nowhere => if run.look.ink is .Image { hematite.look.SOFT } else { t.color },
+        .Missing { .. } => hematite.look.MISSING,
+        .Note { .. } | .Web { .. } => hematite.look.ACCENT,
     }
     let chip = !(run.look.ink is .Text)
-    let back = if chip { vein.look.RAISED } else { ui.Color.clear() }
-    let style = ui.Style { font: run_font(t, run.look), color: .Some(ink), radius: 4.0, pad: if chip { ui.Insets.xy(vein.flow.CHIP_PAD, 1.0) } else { ui.Insets {} } }
+    let back = if chip { hematite.look.RAISED } else { ui.Color.clear() }
+    let style = ui.Style { font: run_font(t, run.look), color: .Some(ink), radius: 4.0, pad: if chip { ui.Insets.xy(hematite.flow.CHIP_PAD, 1.0) } else { ui.Insets {} } }
     let plain = run.goes is .Nowhere
     if plain && !run.look.strike && !chip {
         v.text("$i", run.text, v.style(style))
@@ -177,7 +177,7 @@ priv fn run_text(mut v: ui.View<vein.app.Msg>, run: vein.page.Run, t: Type, i: u
             if plain {
                 v.row("chip", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(back), radius: 4.0 }) }) { mut v => v.text("text", run.text, v.style(style)) }
             } else {
-                v.button_styled("text", run.text, v.style(ui.Style { hover_color: .Some(vein.look.TEXT), bg: .Some(back), hover_bg: .Some(vein.look.RAISED), ..style }), .Follow { goes: run.goes.clone() })
+                v.button_styled("text", run.text, v.style(ui.Style { hover_color: .Some(hematite.look.TEXT), bg: .Some(back), hover_bg: .Some(hematite.look.RAISED), ..style }), .Follow { goes: run.goes.clone() })
             }
         }
         if run.look.strike { stroke(mut v, "strike", t.line / 2.0 + 1.0, ink) }
@@ -185,21 +185,21 @@ priv fn run_text(mut v: ui.View<vein.app.Msg>, run: vein.page.Run, t: Type, i: u
     }
 }
 
-priv fn stroke(mut v: ui.View<vein.app.Msg>, key: str, y: f32, ink: ui.Color) {
+priv fn stroke(mut v: ui.View<hematite.app.Msg>, key: str, y: f32, ink: ui.Color) {
     v.col(key, ui.Box { h: .Fill, pad: ui.Insets { top: y } }) { mut v =>
         v.decorative()
         v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink) }) })
     }
 }
 
-priv fn table(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, columns: Vec<md.Align>, rows: Vec<Vec<Vec<vein.page.Run>>>, width: f32) {
+priv fn table(mut v: ui.View<hematite.app.Msg>, mut ruler: Ruler, columns: Vec<md.Align>, rows: Vec<Vec<Vec<hematite.page.Run>>>, width: f32) {
     let header = Type { bold: true, ..CELL }
     let wants: Vec<f32> = [24.0 for _ in columns]
     for r in 0..rows.len() {
         let t = if r == 0 { header } else { CELL }
         for c in 0..std.num.min(rows[r].len(), columns.len()) {
             ruler.learn(mut v, rows[r][c], t)
-            wants[c] = std.f32.max(wants[c], vein.flow.width(rows[r][c], { s, look => ruler.of(s, look, t) }) + 2.0)
+            wants[c] = std.f32.max(wants[c], hematite.flow.width(rows[r][c], { s, look => ruler.of(s, look, t) }) + 2.0)
         }
     }
     let widths = share(wants, width - columns.len().to_f32() * 2.0 * CELL_PAD)
@@ -209,14 +209,14 @@ priv fn table(mut v: ui.View<vein.app.Msg>, mut ruler: Ruler, columns: Vec<md.Al
         let t = if r == 0 { header } else { CELL }
         v.row_ix(r, ui.Box { w: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
             for c in 0..std.num.min(rows[r].len(), columns.len()) {
-                let lines = vein.flow.lines(rows[r][c], widths[c], { s, look => ruler.of(s, look, t) })
+                let lines = hematite.flow.lines(rows[r][c], widths[c], { s, look => ruler.of(s, look, t) })
                 let justify: ui.Justify = match columns[c] { .Right => .End, .Center => .Center, _ => .Start }
                 v.col_ix(c, ui.Box { w: .Fixed { pt: widths[c] + 2.0 * CELL_PAD }, pad: ui.Insets.xy(CELL_PAD, 0.0) }) { mut v =>
                     for i in 0..lines.len() { line(mut v, lines[i], t, i, justify, false) }
                 }
             }
         }
-        if r + 1 < rows.len() { v.rect("rule$r", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(vein.look.LINE) }) }) }
+        if r + 1 < rows.len() { v.rect("rule$r", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(hematite.look.LINE) }) }) }
     }
 }
 

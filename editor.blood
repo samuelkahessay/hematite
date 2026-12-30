@@ -2,7 +2,7 @@
 ///
 /// Offsets are bytes into the text. The view wraps the text into `Lines` with the font it draws,
 /// and asks these functions where a key or click leads.
-namespace vein.editor
+namespace hematite.editor
 
 pub struct Editor {
     priv doc: ui.doc.Document

@@ -1,16 +1,16 @@
 /// The window, drawn from the app's state.
-namespace vein.view
+namespace hematite.view
 
-pub fn draw(s: vein.app.State, mut v: ui.View<vein.app.Msg>) {
-    let ground = v.style(ui.Style { bg: .Some(vein.look.GROUND) })
+pub fn draw(s: hematite.app.State, mut v: ui.View<hematite.app.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(hematite.look.GROUND) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
         shortcuts(mut v, s)
         if s.vault is .Some(vault) {
             let (w, h) = (v.width(), v.height())
-            let panel = if s.doc is .Some(_) && s.screen is .Note && w >= vein.look.PANEL_FROM { vein.look.PANEL_W } else { 0.0 }
+            let panel = if s.doc is .Some(_) && s.screen is .Note && w >= hematite.look.PANEL_FROM { hematite.look.PANEL_W } else { 0.0 }
             v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 sidebar(mut v, s, vault.name().to_owned())
-                v.col("middle", ui.Box { w: .Fill, h: .Fill }) { mut v => middle(mut v, s, w - vein.look.SIDEBAR_W - panel, h) }
+                v.col("middle", ui.Box { w: .Fill, h: .Fill }) { mut v => middle(mut v, s, w - hematite.look.SIDEBAR_W - panel, h) }
                 if panel > 0.0 { links_panel(mut v, s) }
             }
         } else { welcome(mut v) }
@@ -19,7 +19,7 @@ pub fn draw(s: vein.app.State, mut v: ui.View<vein.app.Msg>) {
     }
 }
 
-priv fn shortcuts(mut v: ui.View<vein.app.Msg>, s: vein.app.State) {
+priv fn shortcuts(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, .PickFolder)
     if s.vault is .None { return }
@@ -29,16 +29,16 @@ priv fn shortcuts(mut v: ui.View<vein.app.Msg>, s: vein.app.State) {
     v.key(.Char { ch: 's' }, cmd, .Save)
 }
 
-priv fn styled(mut v: ui.View<vein.app.Msg>, key: str, text: str, color: ui.Color, size: f32 = 13.0, face: u8 = ui.FACE_REGULAR) {
-    v.text(key, text, v.style(vein.look.label(color, size, face)))
+priv fn styled(mut v: ui.View<hematite.app.Msg>, key: str, text: str, color: ui.Color, size: f32 = 13.0, face: u8 = ui.FACE_REGULAR) {
+    v.text(key, text, v.style(hematite.look.label(color, size, face)))
 }
 
 /// Text on one line, cut to `width` points with a "…" when it is longer.
-priv fn one_line(mut v: ui.View<vein.app.Msg>, key: str, text: str, width: f32, color: ui.Color, face: u8 = ui.FACE_REGULAR) {
+priv fn one_line(mut v: ui.View<hematite.app.Msg>, key: str, text: str, width: f32, color: ui.Color, face: u8 = ui.FACE_REGULAR) {
     styled(mut v, key, fitted(mut v, text, width, ui.Font.sized(13.0, face)), color, 13.0, face)
 }
 
-priv fn fitted(mut v: ui.View<vein.app.Msg>, text: str, width: f32, font: ui.Font) -> str {
+priv fn fitted(mut v: ui.View<hematite.app.Msg>, text: str, width: f32, font: ui.Font) -> str {
     if v.measure_text(text, font) <= width { return text.clone() }
     // The first `fits` bytes and a "…" fit. The first `over` bytes do not.
     let fits: u64 = 0
@@ -51,12 +51,12 @@ priv fn fitted(mut v: ui.View<vein.app.Msg>, text: str, width: f32, font: ui.Fon
 }
 
 /// A button. The main one of a group stands out.
-priv fn button(mut v: ui.View<vein.app.Msg>, key: str, label: str, main: bool, move msg: vein.app.Msg) {
+priv fn button(mut v: ui.View<hematite.app.Msg>, key: str, label: str, main: bool, move msg: hematite.app.Msg) {
     let style = ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-        color: .Some(if main { vein.look.GROUND } else { vein.look.TEXT })
-        bg: .Some(if main { vein.look.ACCENT } else { vein.look.RAISED })
-        hover_bg: .Some(if main { ui.Color.mix_srgb(vein.look.ACCENT, vein.look.TEXT, 0.35) } else { vein.look.LINE })
+        color: .Some(if main { hematite.look.GROUND } else { hematite.look.TEXT })
+        bg: .Some(if main { hematite.look.ACCENT } else { hematite.look.RAISED })
+        hover_bg: .Some(if main { ui.Color.mix_srgb(hematite.look.ACCENT, hematite.look.TEXT, 0.35) } else { hematite.look.LINE })
         pad: ui.Insets.xy(12.0, 6.0)
         radius: 6.0
     }
@@ -64,32 +64,32 @@ priv fn button(mut v: ui.View<vein.app.Msg>, key: str, label: str, main: bool, m
 }
 
 /// A square button showing a symbol. `name` is what a screen reader says.
-priv fn icon_button(mut v: ui.View<vein.app.Msg>, key: str, name: str, symbol: str, on: bool, move msg: vein.app.Msg) {
-    let style = ui.Style { radius: 6.0, bg: .Some(if on { vein.look.RAISED } else { ui.Color.clear() }), hover_bg: .Some(vein.look.RAISED) }
+priv fn icon_button(mut v: ui.View<hematite.app.Msg>, key: str, name: str, symbol: str, on: bool, move msg: hematite.app.Msg) {
+    let style = ui.Style { radius: 6.0, bg: .Some(if on { hematite.look.RAISED } else { ui.Color.clear() }), hover_bg: .Some(hematite.look.RAISED) }
     v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: v.style(style) }) { mut v =>
         v.on_click(msg)
         v.describe_label(name)
-        v.system_symbol("icon", symbol, 18.0, 14.0, 0, .Color { color: if on { vein.look.ACCENT } else { vein.look.SOFT } })
+        v.system_symbol("icon", symbol, 18.0, 14.0, 0, .Color { color: if on { hematite.look.ACCENT } else { hematite.look.SOFT } })
         v.decorative()
     }
 }
 
-priv fn welcome(mut v: ui.View<vein.app.Msg>) {
+priv fn welcome(mut v: ui.View<hematite.app.Msg>) {
     v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-        styled(mut v, "name", "vein", vein.look.ACCENT, 34.0, ui.FACE_SEMIBOLD)
-        styled(mut v, "what", "Open a folder of Markdown notes to read, write and link them.", vein.look.SOFT, 15.0)
+        styled(mut v, "name", "hematite", hematite.look.ACCENT, 34.0, ui.FACE_SEMIBOLD)
+        styled(mut v, "what", "Open a folder of Markdown notes to read, write and link them.", hematite.look.SOFT, 15.0)
         v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
         button(mut v, "open", "Open folder", true, .PickFolder)
-        styled(mut v, "keys", "⇧⌘O", vein.look.FAINT, 12.0)
+        styled(mut v, "keys", "⇧⌘O", hematite.look.FAINT, 12.0)
     }
 }
 
-priv fn sidebar(mut v: ui.View<vein.app.Msg>, s: vein.app.State, name: str) {
-    let side = v.style(ui.Style { bg: .Some(vein.look.SIDE) })
-    v.col("sidebar", ui.Box { w: .Fixed { pt: vein.look.SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
-        v.spacer("bar", .Fill, .Fixed { pt: vein.look.TITLE_BAR_H })
-        v.row("head", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
-            one_line(mut v, "vault", name, vein.look.SIDEBAR_W - 88.0, vein.look.TEXT, ui.FACE_SEMIBOLD)
+priv fn sidebar(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, name: str) {
+    let side = v.style(ui.Style { bg: .Some(hematite.look.SIDE) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: hematite.look.SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
+        v.spacer("bar", .Fill, .Fixed { pt: hematite.look.TITLE_BAR_H })
+        v.row("head", ui.Box { h: .Fixed { pt: hematite.look.HEADER_H }, align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+            one_line(mut v, "vault", name, hematite.look.SIDEBAR_W - 88.0, hematite.look.TEXT, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             icon_button(mut v, "note", "New note", "square.and.pencil", false, .Ask { ask: .NewNote { folder: s.here() } })
             icon_button(mut v, "folder", "New folder", "folder.badge.plus", false, .Ask { ask: .NewFolder { folder: s.here() } })
@@ -103,9 +103,9 @@ priv fn sidebar(mut v: ui.View<vein.app.Msg>, s: vein.app.State, name: str) {
     }
 }
 
-priv fn tree_row(mut v: ui.View<vein.app.Msg>, i: u64, row: vein.tree.Row, open: str) {
+priv fn tree_row(mut v: ui.View<hematite.app.Msg>, i: u64, row: hematite.tree.Row, open: str) {
     let here = row.item is .Note { path } && path.text() == open
-    let style = ui.Style { radius: 5.0, bg: .Some(if here { vein.look.RAISED } else { ui.Color.clear() }), hover_bg: .Some(vein.look.RAISED) }
+    let style = ui.Style { radius: 5.0, bg: .Some(if here { hematite.look.RAISED } else { ui.Color.clear() }), hover_bg: .Some(hematite.look.RAISED) }
     let pad = ui.Insets { left: 6.0 + row.depth.to_f32() * 14.0, right: 6.0 }
     v.row_ix(i, ui.Box { h: .Fixed { pt: 27.0 }, align: .Center, gap: 5.0, pad, style: v.style(style) }) { mut v =>
         match row.item {
@@ -113,7 +113,7 @@ priv fn tree_row(mut v: ui.View<vein.app.Msg>, i: u64, row: vein.tree.Row, open:
                 v.on_click(.Toggle { folder: path.clone() })
                 v.describe_label("Folder ${row.item.title()}")
                 if row.open { v.describe(ui.EXPANDED, "") }
-                v.system_symbol("turn", if row.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2, .Color { color: vein.look.SOFT })
+                v.system_symbol("turn", if row.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2, .Color { color: hematite.look.SOFT })
                 v.decorative()
             }
             .Note { path } => {
@@ -123,8 +123,8 @@ priv fn tree_row(mut v: ui.View<vein.app.Msg>, i: u64, row: vein.tree.Row, open:
                 v.spacer("turn", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
             }
         }
-        let ink = if here || row.item is .Folder { .. } { vein.look.TEXT } else { vein.look.SOFT }
-        let room = std.f32.max(vein.look.SIDEBAR_W - 48.0 - pad.left, 40.0)
+        let ink = if here || row.item is .Folder { .. } { hematite.look.TEXT } else { hematite.look.SOFT }
+        let room = std.f32.max(hematite.look.SIDEBAR_W - 48.0 - pad.left, 40.0)
         one_line(mut v, "name", row.item.title(), room, ink, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
     }
     v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
@@ -134,13 +134,13 @@ priv fn tree_row(mut v: ui.View<vein.app.Msg>, i: u64, row: vein.tree.Row, open:
 }
 
 /// The open note or the graph, `w` by `h` points.
-priv fn middle(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32, h: f32) {
+priv fn middle(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, h: f32) {
     header(mut v, s, w)
-    let room = h - vein.look.HEADER_H
+    let room = h - hematite.look.HEADER_H
     if s.screen is .Graph {
         let current = if s.doc is .Some(doc) { s.whole.graph.find(doc.path) } else { Option<u64>.None }
         if s.whole.graph.nodes.is_empty() { hint(mut v, "Nothing to draw yet. Notes appear here as you write them.") }
-        else { graph(mut v, "graph", "Graph of the vault", .Whole, s.whole, current, vein.graph.Size { w, h: room }) }
+        else { graph(mut v, "graph", "Graph of the vault", .Whole, s.whole, current, hematite.graph.Size { w, h: room }) }
         return
     }
     let .Some(doc) = s.doc else {
@@ -156,15 +156,15 @@ priv fn middle(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32, h: f32) 
             room -= BAR_H
             bar(mut v, "This note's file is no longer in the vault.", "Put it back", .KeepMine, "Close note", .CloseNote)
         }
-        .NotText => return hint(mut v, "This file isn't valid UTF-8 text, so vein won't show or change it."),
+        .NotText => return hint(mut v, "This file isn't valid UTF-8 text, so Hematite won't show or change it."),
         .Clean | .Unsaved => {}
     }
     if s.mode is .Edit { return source(mut v, doc.editor, w, room) }
-    let measure = std.f32.max(std.f32.min(w - 64.0, vein.look.MEASURE), 120.0)
+    let measure = std.f32.max(std.f32.min(w - 64.0, hematite.look.MEASURE), 120.0)
     v.scroll(page_key(doc.path), ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("sheet", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets { top: 26.0, bottom: 80.0 } }) { mut v =>
             v.col_rev("text", s.rev * 65_536 + measure.to_u64(), ui.Box { w: .Fixed { pt: measure } }) { mut v =>
-                if s.page.is_empty() { styled(mut v, "blank", "This note is empty. Press ⌘E to write in it.", vein.look.SOFT, 15.0) }
+                if s.page.is_empty() { styled(mut v, "blank", "This note is empty. Press ⌘E to write in it.", hematite.look.SOFT, 15.0) }
                 page(mut v, s.page, measure)
             }
         }
@@ -172,13 +172,13 @@ priv fn middle(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32, h: f32) 
 }
 
 /// The key holds the path, so each note keeps its own place.
-priv fn page_key(path: vein.path.NotePath) -> str { "page ${path.text()}" }
+priv fn page_key(path: hematite.path.NotePath) -> str { "page ${path.text()}" }
 
 /// Scrolls the page to the heading a followed link asked for. Returns false while the page has
 /// not been laid out yet.
-pub fn arrive(mut w: ui.Scene<vein.app.Msg>, s: vein.app.State) -> bool {
+pub fn arrive(mut w: ui.Scene<hematite.app.Msg>, s: hematite.app.State) -> bool {
     let .Some(doc) = s.doc else { return true }
-    let .Some(block) = vein.page.heading_at(s.page, s.heading) else { return true }
+    let .Some(block) = hematite.page.heading_at(s.page, s.heading) else { return true }
     let page = ui.key("root").child("body").child("middle").child(page_key(doc.path))
     let sheet = page.child("sheet")
     let .Some(view) = w.rect_of(page) else { return false }
@@ -190,30 +190,30 @@ pub fn arrive(mut w: ui.Scene<vein.app.Msg>, s: vein.app.State) -> bool {
 
 priv const ARRIVE_GAP: f32 = 12.0
 
-priv fn hint(mut v: ui.View<vein.app.Msg>, text: str) {
-    v.col("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => styled(mut v, "text", text, vein.look.SOFT, 14.0) }
+priv fn hint(mut v: ui.View<hematite.app.Msg>, text: str) {
+    v.col("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => styled(mut v, "text", text, hematite.look.SOFT, 14.0) }
 }
 
-priv fn header(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32) {
-    v.row("header", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 4.0, pad: ui.Insets { left: 20.0, right: 12.0 } }) { mut v =>
+priv fn header(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32) {
+    v.row("header", ui.Box { h: .Fixed { pt: hematite.look.HEADER_H }, align: .Center, gap: 4.0, pad: ui.Insets { left: 20.0, right: 12.0 } }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-            if s.screen is .Graph { styled(mut v, "name", "Graph", vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD) }
+            if s.screen is .Graph { styled(mut v, "name", "Graph", hematite.look.TEXT, 13.0, ui.FACE_SEMIBOLD) }
             else if s.doc is .Some(doc) {
                 // The name takes what it needs, and the folders share what is left.
                 let room = w - 200.0
                 let title = fitted(mut v, doc.path.title().to_owned(), room, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
                 let left = room - v.measure_text(title, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
-                if !doc.path.folder().is_root() && left > 40.0 { one_line(mut v, "folder", "${std.text.replace(doc.path.folder().text().to_owned(), "/", " / ")} /", left, vein.look.SOFT) }
-                styled(mut v, "name", title, vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD)
+                if !doc.path.folder().is_root() && left > 40.0 { one_line(mut v, "folder", "${std.text.replace(doc.path.folder().text().to_owned(), "/", " / ")} /", left, hematite.look.SOFT) }
+                styled(mut v, "name", title, hematite.look.TEXT, 13.0, ui.FACE_SEMIBOLD)
                 v.describe_heading()
-                if s.sync() is .Unsaved { styled(mut v, "sync", "Editing", vein.look.SOFT, 12.0) }
+                if s.sync() is .Unsaved { styled(mut v, "sync", "Editing", hematite.look.SOFT, 12.0) }
             }
         }
         if s.doc is .Some(doc) && s.screen is .Note {
-            let item: vein.path.Item = .Note { path: doc.path.clone() }
+            let item: hematite.path.Item = .Note { path: doc.path.clone() }
             icon_button(mut v, "mode", if s.mode is .Edit { "Read" } else { "Edit" }, if s.mode is .Edit { "book" } else { "pencil" }, false, .ToggleMode)
-            let edge = vein.look.SIDEBAR_W + w - 220.0
-            icon_button(mut v, "more", "Note actions", "ellipsis", false, .Ask { ask: .Choose { item, x: edge, y: vein.look.HEADER_H - 6.0 } })
+            let edge = hematite.look.SIDEBAR_W + w - 220.0
+            icon_button(mut v, "more", "Note actions", "ellipsis", false, .Ask { ask: .Choose { item, x: edge, y: hematite.look.HEADER_H - 6.0 } })
         }
         icon_button(mut v, "graph", "Graph", "point.3.connected.trianglepath.dotted", s.screen is .Graph, .ToggleGraph)
     }
@@ -222,10 +222,10 @@ priv fn header(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32) {
 priv const BAR_H: f32 = 48.0
 
 /// Something about the open note the user has to settle.
-priv fn bar(mut v: ui.View<vein.app.Msg>, text: str, yes: str, move on_yes: vein.app.Msg, no: str, move on_no: vein.app.Msg) {
-    let style = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(vein.look.GROUND, vein.look.MISSING, 0.14)) })
+priv fn bar(mut v: ui.View<hematite.app.Msg>, text: str, yes: str, move on_yes: hematite.app.Msg, no: str, move on_no: hematite.app.Msg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(hematite.look.GROUND, hematite.look.MISSING, 0.14)) })
     v.row("bar", ui.Box { h: .Fixed { pt: BAR_H }, align: .Center, gap: 8.0, style, pad: ui.Insets { left: 20.0, right: 12.0 } }) { mut v =>
-        v.text_box("text", text, .Fill, .Hug, v.style(vein.look.label(vein.look.MISSING, 13.0, ui.FACE_MEDIUM)))
+        v.text_box("text", text, .Fill, .Hug, v.style(hematite.look.label(hematite.look.MISSING, 13.0, ui.FACE_MEDIUM)))
         button(mut v, "yes", yes, false, on_yes)
         button(mut v, "no", no, false, on_no)
     }
@@ -235,39 +235,39 @@ priv fn bar(mut v: ui.View<vein.app.Msg>, text: str, yes: str, move on_yes: vein
 priv const LINKS_FIRST: u64 = 100
 
 /// The local graph and the notes that link here.
-priv fn links_panel(mut v: ui.View<vein.app.Msg>, s: vein.app.State) {
+priv fn links_panel(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State) {
     let .Some(doc) = s.doc else { return }
-    let side = v.style(ui.Style { bg: .Some(vein.look.SIDE) })
-    v.col("links", ui.Box { w: .Fixed { pt: vein.look.PANEL_W }, h: .Fill, style: side }) { mut v =>
-        graph(mut v, "near", "Notes around this one", .Near, s.near, s.near.graph.find(doc.path), vein.graph.Size { w: vein.look.PANEL_W, h: vein.look.LOCAL_GRAPH_H })
+    let side = v.style(ui.Style { bg: .Some(hematite.look.SIDE) })
+    v.col("links", ui.Box { w: .Fixed { pt: hematite.look.PANEL_W }, h: .Fill, style: side }) { mut v =>
+        graph(mut v, "near", "Notes around this one", .Near, s.near, s.near.graph.find(doc.path), hematite.graph.Size { w: hematite.look.PANEL_W, h: hematite.look.LOCAL_GRAPH_H })
         let shown = std.num.max(s.near.graph.nodes.len(), 1) - 1
         let all = if s.near.graph.find(doc.path) is .Some(node) { s.near.graph.nodes[node].degree } else { 0 }
-        if all > shown { v.row("most", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v => styled(mut v, "text", "The $shown most linked of $all", vein.look.SOFT, 11.0) } }
-        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(vein.look.LINE) }) })
+        if all > shown { v.row("most", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v => styled(mut v, "text", "The $shown most linked of $all", hematite.look.SOFT, 11.0) } }
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(hematite.look.LINE) }) })
         v.scroll("back ${doc.path.text()}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col_rev("list", s.rev, ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 14.0), gap: 4.0 }) { mut v => backlinks(mut v, s.index, doc) }
         }
     }
 }
 
-priv fn backlinks(mut v: ui.View<vein.app.Msg>, ix: vein.index.Index, doc: vein.app.Doc) {
-    let links: Vec<vein.index.LinkAt> = if ix.id_of(doc.path) is .Some(id) { ix.incoming[id].clone() } else { [] }
+priv fn backlinks(mut v: ui.View<hematite.app.Msg>, ix: hematite.index.Index, doc: hematite.app.Doc) {
+    let links: Vec<hematite.index.LinkAt> = if ix.id_of(doc.path) is .Some(id) { ix.incoming[id].clone() } else { [] }
     let count: u64 = 0
     for i in 0..links.len() { if i == 0 || links[i].note != links[i - 1].note { count += 1 } }
     let title = match count { 0 => "No other note links here", 1 => "Linked from 1 note", _ => "Linked from $count notes" }
-    styled(mut v, "title", title, if count == 0 { vein.look.SOFT } else { vein.look.TEXT }, 12.0, ui.FACE_SEMIBOLD)
+    styled(mut v, "title", title, if count == 0 { hematite.look.SOFT } else { hematite.look.TEXT }, 12.0, ui.FACE_SEMIBOLD)
     v.describe_heading()
     let first = if doc.all_links { links.len() } else { std.num.min(links.len(), LINKS_FIRST) }
     for i in 0..first {
         let from = ix.notes[links[i].note]
         // Two links on one line of the same note would only repeat it.
-        let context = vein.index.context(from.text ?? "", from.links[links[i].link].span)
-        if i > 0 && links[i].note == links[i - 1].note && context == vein.index.context(from.text ?? "", from.links[links[i - 1].link].span) { continue }
-        let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(vein.look.RAISED) })
+        let context = hematite.index.context(from.text ?? "", from.links[links[i].link].span)
+        if i > 0 && links[i].note == links[i - 1].note && context == hematite.index.context(from.text ?? "", from.links[links[i - 1].link].span) { continue }
+        let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hematite.look.RAISED) })
         v.col_ix(i, ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 6.0), gap: 2.0, style }) { mut v =>
             v.on_click(.Follow { goes: .Note { path: from.path.clone(), heading: "" } })
-            if i == 0 || links[i].note != links[i - 1].note { styled(mut v, "from", from.path.title().to_owned(), vein.look.ACCENT, 13.0, ui.FACE_MEDIUM) }
-            styled(mut v, "context", clipped(context), vein.look.SOFT, 12.0)
+            if i == 0 || links[i].note != links[i - 1].note { styled(mut v, "from", from.path.title().to_owned(), hematite.look.ACCENT, 13.0, ui.FACE_MEDIUM) }
+            styled(mut v, "context", clipped(context), hematite.look.SOFT, 12.0)
         }
     }
     if first < links.len() { button(mut v, "all", "Show all ${links.len()} links", false, .AllLinks) }
@@ -279,20 +279,20 @@ priv fn clipped(line: str) -> str {
     "${line[0..line.floor_char_boundary(180)]}…"
 }
 
-priv fn toast(mut v: ui.View<vein.app.Msg>, notice: vein.app.Notice) {
+priv fn toast(mut v: ui.View<hematite.app.Msg>, notice: hematite.app.Notice) {
     let over = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("toast", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, style: over, pad: ui.Insets { bottom: 20.0 } }) { mut v =>
         let bad = !(notice.tone is .Info)
-        let style = ui.Style { bg: .Some(vein.look.RAISED), radius: 8.0, border: .Some(if bad { vein.look.DANGER } else { vein.look.LINE }), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.35 }
+        let style = ui.Style { bg: .Some(hematite.look.RAISED), radius: 8.0, border: .Some(if bad { hematite.look.DANGER } else { hematite.look.LINE }), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.35 }
         v.row("card", ui.Box { w: .Hug, max_w: 560.0, align: .Center, gap: 10.0, style: v.style(style), pad: ui.Insets { left: 14.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
-            styled(mut v, "text", notice.text, vein.look.TEXT)
+            styled(mut v, "text", notice.text, hematite.look.TEXT)
             icon_button(mut v, "close", "Dismiss", "xmark", false, .Dismiss)
         }
     }
 }
 
 /// The question the user is answering, over everything else.
-priv fn question(mut v: ui.View<vein.app.Msg>, s: vein.app.State, prompt: vein.app.Prompt) {
+priv fn question(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, prompt: hematite.app.Prompt) {
     let over = ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x050706, if prompt.ask is .Choose { .. } { 0.0 } else { 0.55 })) }
     v.stack("prompt", ui.Box { w: .Fill, h: .Fill, style: v.style(over) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Cancel)
@@ -305,16 +305,16 @@ priv fn question(mut v: ui.View<vein.app.Msg>, s: vein.app.State, prompt: vein.a
                 let (title, yes) = wording(prompt.ask)
                 v.describe_dialog()
                 v.describe_label(title)
-                styled(mut v, "title", title, vein.look.TEXT, 14.0, ui.FACE_SEMIBOLD)
+                styled(mut v, "title", title, hematite.look.TEXT, 14.0, ui.FACE_SEMIBOLD)
                 match prompt.ask {
                     .Move { item } => places(mut v, s.folders, item),
-                    .Delete { .. } => styled(mut v, "about", "It moves to the .trash folder in this vault, where you can get it back.", vein.look.SOFT),
+                    .Delete { .. } => styled(mut v, "about", "It moves to the .trash folder in this vault, where you can get it back.", hematite.look.SOFT),
                     _ => {
-                        let field = v.style(ui.Style { bg: .Some(vein.look.GROUND), border: .Some(vein.look.LINE), border_w: 1.0, radius: 6.0, color: .Some(vein.look.TEXT) })
+                        let field = v.style(ui.Style { bg: .Some(hematite.look.GROUND), border: .Some(hematite.look.LINE), border_w: 1.0, radius: 6.0, color: .Some(hematite.look.TEXT) })
                         v.field("name", "Name", prompt.name, ui.FieldSpec { style: field }) { move text => .Name { text } }
                     }
                 }
-                if prompt.trouble.len > 0 { styled(mut v, "trouble", prompt.trouble, vein.look.DANGER) }
+                if prompt.trouble.len > 0 { styled(mut v, "trouble", prompt.trouble, hematite.look.DANGER) }
                 v.row("buttons", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
                     button(mut v, "cancel", "Cancel", false, .Cancel)
                     if yes.len > 0 { button(mut v, "yes", yes, true, .Answer { folder: .None }) }
@@ -327,11 +327,11 @@ priv fn question(mut v: ui.View<vein.app.Msg>, s: vein.app.State, prompt: vein.a
 priv const CARD_W: f32 = 400.0
 
 priv fn card_style() -> ui.Style {
-    ui.Style { bg: .Some(vein.look.SIDE), radius: 10.0, border: .Some(vein.look.LINE), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }
+    ui.Style { bg: .Some(hematite.look.SIDE), radius: 10.0, border: .Some(hematite.look.LINE), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }
 }
 
 /// A question's title and the label of its button. A move has none: picking a folder answers it.
-priv fn wording(ask: vein.app.Ask) -> (str, str) {
+priv fn wording(ask: hematite.app.Ask) -> (str, str) {
     match ask {
         .Choose { .. } => ("", ""),
         .NewNote { folder } => (if folder.is_root() { "New note" } else { "New note in “${folder.name()}”" }, "Create"),
@@ -343,23 +343,23 @@ priv fn wording(ask: vein.app.Ask) -> (str, str) {
 }
 
 /// The folders `item` can move into.
-priv fn places(mut v: ui.View<vein.app.Msg>, folders: Vec<vein.path.FolderPath>, item: vein.path.Item) {
+priv fn places(mut v: ui.View<hematite.app.Msg>, folders: Vec<hematite.path.FolderPath>, item: hematite.path.Item) {
     let names = [f.text().to_owned() for f in folders if f != item.parent() && !(item is .Folder { path } && (f == path || path.holds(f.text().to_owned())))]
     names.sort()
-    if names.is_empty() { return styled(mut v, "none", "There is no other folder to move it to.", vein.look.SOFT) }
+    if names.is_empty() { return styled(mut v, "none", "There is no other folder to move it to.", hematite.look.SOFT) }
     v.scroll("places", ui.Box { w: .Fill, max_h: 300.0 }) { mut v =>
         for i in 0..names.len() {
-            let folder = try { vein.path.FolderPath.parse(names[i])? } catch { why => {
+            let folder = try { hematite.path.FolderPath.parse(names[i])? } catch { why => {
                 let _ = why
-                vein.path.FolderPath.root()
+                hematite.path.FolderPath.root()
             } }
-            menu_row(mut v, "$i", if folder.is_root() { "Top of the vault" } else { names[i] }, CARD_W - 36.0, vein.look.TEXT, .Answer { folder: .Some(folder) })
+            menu_row(mut v, "$i", if folder.is_root() { "Top of the vault" } else { names[i] }, CARD_W - 36.0, hematite.look.TEXT, .Answer { folder: .Some(folder) })
         }
     }
 }
 
-priv fn menu_row(mut v: ui.View<vein.app.Msg>, key: str, label: str, width: f32, color: ui.Color, move msg: vein.app.Msg) {
-    let style = ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(color), bg: .Some(ui.Color.clear()), hover_bg: .Some(vein.look.RAISED), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) }
+priv fn menu_row(mut v: ui.View<hematite.app.Msg>, key: str, label: str, width: f32, color: ui.Color, move msg: hematite.app.Msg) {
+    let style = ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(color), bg: .Some(ui.Color.clear()), hover_bg: .Some(hematite.look.RAISED), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) }
     v.button_box(key, fitted(mut v, label, width - 20.0, style.font), .Fill, .Fixed { pt: 28.0 }, v.style(style), msg)
     v.describe_label(label)
 }
@@ -367,7 +367,7 @@ priv fn menu_row(mut v: ui.View<vein.app.Msg>, key: str, label: str, width: f32,
 priv const MENU_W: f32 = 190.0
 
 /// What can be done with `item`, beside the point that was clicked.
-priv fn actions(mut v: ui.View<vein.app.Msg>, item: vein.path.Item, x: f32, y: f32) {
+priv fn actions(mut v: ui.View<hematite.app.Msg>, item: hematite.path.Item, x: f32, y: f32) {
     let tall: f32 = if item is .Folder { .. } { 162.0 } else { 104.0 }
     let pad = ui.Insets { left: std.f32.max(std.f32.min(x, v.width() - MENU_W - 8.0), 0.0), top: std.f32.max(std.f32.min(y, v.height() - tall - 8.0), 0.0) }
     v.col("frame", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
@@ -375,12 +375,12 @@ priv fn actions(mut v: ui.View<vein.app.Msg>, item: vein.path.Item, x: f32, y: f
             v.describe_dialog()
             v.describe_label("Actions for ${item.title()}")
             if item is .Folder { path } {
-                menu_row(mut v, "note", "New note here", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .NewNote { folder: path.clone() } })
-                menu_row(mut v, "folder", "New folder here", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .NewFolder { folder: path.clone() } })
+                menu_row(mut v, "note", "New note here", MENU_W - 10.0, hematite.look.TEXT, .Ask { ask: .NewNote { folder: path.clone() } })
+                menu_row(mut v, "folder", "New folder here", MENU_W - 10.0, hematite.look.TEXT, .Ask { ask: .NewFolder { folder: path.clone() } })
             }
-            menu_row(mut v, "rename", "Rename", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .Rename { item: item.clone() } })
-            menu_row(mut v, "move", "Move to…", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .Move { item: item.clone() } })
-            menu_row(mut v, "delete", "Delete", MENU_W - 10.0, vein.look.DANGER, .Ask { ask: .Delete { item: item.clone() } })
+            menu_row(mut v, "rename", "Rename", MENU_W - 10.0, hematite.look.TEXT, .Ask { ask: .Rename { item: item.clone() } })
+            menu_row(mut v, "move", "Move to…", MENU_W - 10.0, hematite.look.TEXT, .Ask { ask: .Move { item: item.clone() } })
+            menu_row(mut v, "delete", "Delete", MENU_W - 10.0, hematite.look.DANGER, .Ask { ask: .Delete { item: item.clone() } })
         }
     }
 }

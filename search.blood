@@ -1,5 +1,5 @@
 /// Finds text in the notes. Pure.
-namespace vein.search
+namespace hematite.search
 
 @derive(Eq, Show)
 pub struct Line {
@@ -19,16 +19,16 @@ pub struct Found {
 
 /// Every title and line holding `text`, which is plain text on one line. Case and accent
 /// composition do not matter, as in links.
-pub fn find(ix: vein.index.Index, text: str) -> Found {
-    let wanted = vein.path.fold(text)
+pub fn find(ix: hematite.index.Index, text: str) -> Found {
+    let wanted = hematite.path.fold(text)
     let out = Found { titles: [], lines: [] }
     for id in 0..ix.notes.len() {
-        if holds(vein.path.fold(ix.notes[id].path.title()), wanted) { out.titles.push(id) }
+        if holds(hematite.path.fold(ix.notes[id].path.title()), wanted) { out.titles.push(id) }
         let .Some(source) = ix.notes[id].text else { continue }
         let number: u64 = 0
         for line in std.text.lines_views(source) {
             number += 1
-            if holds(vein.path.fold(line), wanted) { out.lines.push(Line { note: id, number, text: line.to_owned() }) }
+            if holds(hematite.path.fold(line), wanted) { out.lines.push(Line { note: id, number, text: line.to_owned() }) }
         }
     }
     out

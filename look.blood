@@ -1,5 +1,5 @@
 /// Colours, type and sizes, in one place.
-namespace vein.look
+namespace hematite.look
 
 pub const GROUND: ui.Color = ui.Color.from_rgb(0x151817, 1.0)
 pub const SIDE: ui.Color = ui.Color.from_rgb(0x1a1e1c, 1.0)
@@ -29,7 +29,7 @@ pub const PANEL_FROM: f32 = 920.0
 /// The widest a line of text gets.
 pub const MEASURE: f32 = 680.0
 
-pub fn face(look: vein.page.Look) -> u8 {
+pub fn face(look: hematite.page.Look) -> u8 {
     if look.ink is .Code { return ui.FACE_MONO }
     if look.italic { return if look.bold { BOLD_ITALIC } else { ITALIC } }
     if look.bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }

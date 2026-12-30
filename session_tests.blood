@@ -1,8 +1,8 @@
-namespace vein.session
+namespace hematite.session
 
 test "a session comes back as it was stored" {
     provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.with_prefix("vein")?
+        let temp = std.r#test.TempDir.with_prefix("hematite")?
         defer temp.close_quiet()
         let folder = temp.join("not/there yet")?
         assert Session.load(folder) == Session {}
@@ -16,7 +16,7 @@ test "a session comes back as it was stored" {
 
 test "a damaged session is an empty one" {
     provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.with_prefix("vein")?
+        let temp = std.r#test.TempDir.with_prefix("hematite")?
         defer temp.close_quiet()
         Session { vault: .Some("/a") }.store(temp.path())?
         std.sys.Fs.write_atomic(temp.join("session.json")?, "{\"vault\": ")?

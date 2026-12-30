@@ -1,9 +1,9 @@
-namespace vein.tree
+namespace hematite.tree
 
 test "folders come first, names sort the way people read them, and closed folders hide their notes" {
-    let ix = vein.index.Index.new([vein.index.Note.new(vein.path.NotePath.parse(path)?, .Some("")) for path in ["note 10.md", "Note 2.md", "zeta.md", "éclair.md", "b/in.md", "b/c/deep.md", "A/x.md"]], [])
-    let folders = [vein.path.FolderPath.parse(path)? for path in ["b", "A", "b/c", "empty"]]
-    folders.push(vein.path.FolderPath.root())
+    let ix = hematite.index.Index.new([hematite.index.Note.new(hematite.path.NotePath.parse(path)?, .Some("")) for path in ["note 10.md", "Note 2.md", "zeta.md", "éclair.md", "b/in.md", "b/c/deep.md", "A/x.md"]], [])
+    let folders = [hematite.path.FolderPath.parse(path)? for path in ["b", "A", "b/c", "empty"]]
+    folders.push(hematite.path.FolderPath.root())
     let closed: Set<str> = Set.new()
     assert ["${row.depth} ${row.item.text()}" for row in rows(ix, folders, closed)] == ["0 A", "0 b", "0 empty", "0 éclair.md", "0 Note 2.md", "0 note 10.md", "0 zeta.md"]
     let open: Set<str> = Set.new()

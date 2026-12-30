@@ -1,5 +1,5 @@
 /// Draws the source editor and turns keys and the pointer into edits.
-namespace vein.view
+namespace hematite.view
 
 priv const SOURCE_PT: f32 = 14.0
 priv const SOURCE_LINE: f32 = 23.0
@@ -15,12 +15,12 @@ priv struct Widths {
     other: Map<str, f32>
 }
 
-priv fn Widths.new(mut v: ui.View<vein.app.Msg>, text: str) -> Widths {
+priv fn Widths.new(mut v: ui.View<hematite.app.Msg>, text: str) -> Widths {
     let font = source_font()
     let w = Widths { ascii: v.measure_text("0", font), wide: v.measure_text("漢", font), emoji: v.measure_text("🙂", font), other: Map.new() }
     let at: u64 = 0
     while at < text.len {
-        let next = vein.editor.cluster_end(text, at)
+        let next = hematite.editor.cluster_end(text, at)
         if text.byte(at) >= 128 && kind(text[at..next]) is .Other && !w.other.contains_str(text[at..next]) {
             w.other.insert(text[at..next].clone(), v.measure_text(text[at..next], font))
         }
@@ -41,7 +41,7 @@ priv fn Widths.of(w: Widths, s: view str) -> f32 {
 /// The text as laid out for one frame.
 priv struct Sheet {
     text: str
-    lines: Vec<vein.editor.Line>
+    lines: Vec<hematite.editor.Line>
     widths: Widths
     /// Where the text column starts.
     left: f32
@@ -63,32 +63,32 @@ priv fn kind(s: view str) -> Kind {
 }
 
 priv fn Sheet.x_of(s: Sheet, line: u64, at: u64) -> f32 {
-    vein.editor.x_of(s.text, s.lines[line], at, { c => s.widths.of(c) })
+    hematite.editor.x_of(s.text, s.lines[line], at, { c => s.widths.of(c) })
 }
 
 priv fn Sheet.at_x(s: Sheet, line: u64, x: f32) -> u64 {
-    vein.editor.at_x(s.text, s.lines[line], x, { c => s.widths.of(c) })
+    hematite.editor.at_x(s.text, s.lines[line], x, { c => s.widths.of(c) })
 }
 
 /// Where a line is drawn.
 priv fn Sheet.y_of(s: Sheet, line: u64) -> f32 { SOURCE_PAD + line.to_f32() * SOURCE_LINE - s.top }
 
 /// The editor in a box of `w` by `h` points.
-pub fn source(mut v: ui.View<vein.app.Msg>, e: vein.editor.Editor, w: f32, h: f32) {
+pub fn source(mut v: ui.View<hematite.app.Msg>, e: hematite.editor.Editor, w: f32, h: f32) {
     // Text an input method is still composing is drawn as if it were already typed.
     let at = e.sel.caret
     let text = if e.composing.len == 0 { e.text().to_owned() } else { "${e.text()[0..at]}${e.composing}${e.text()[at..e.text().len]}" }
     let caret = at + e.composing.len
     let widths = Widths.new(mut v, text)
-    let measure = std.f32.max(std.f32.min(w - 2.0 * SOURCE_PAD, vein.look.MEASURE + 40.0), 80.0)
-    let lines = vein.editor.wrap(text, measure, { c => widths.of(c) })
-    let row = vein.editor.line_of(lines, caret)
+    let measure = std.f32.max(std.f32.min(w - 2.0 * SOURCE_PAD, hematite.look.MEASURE + 40.0), 80.0)
+    let lines = hematite.editor.wrap(text, measure, { c => widths.of(c) })
+    let row = hematite.editor.line_of(lines, caret)
     let full = lines.len().to_f32() * SOURCE_LINE + 2.0 * SOURCE_PAD
     let most = std.f32.max(full - h, 0.0)
     let top = std.f32.clamp(e.scroll, 0.0, most)
     if e.follow {
         let y = SOURCE_PAD + row.to_f32() * SOURCE_LINE
-        top = std.f32.clamp(vein.editor.reveal(top, y - SOURCE_PAD, y + SOURCE_LINE + SOURCE_PAD, h), 0.0, most)
+        top = std.f32.clamp(hematite.editor.reveal(top, y - SOURCE_PAD, y + SOURCE_LINE + SOURCE_PAD, h), 0.0, most)
     }
     let s = Sheet { text, lines, widths, left: (w - measure) / 2.0, top, most, height: h }
     let caret_x = s.x_of(row, caret)
@@ -100,10 +100,10 @@ pub fn source(mut v: ui.View<vein.app.Msg>, e: vein.editor.Editor, w: f32, h: f3
             if e.composing.len > 0 { s.mark(mut v, i, at, caret, true) } else { s.mark(mut v, i, e.sel.start(), e.sel.end(), false) }
         }
         for i in first..last { s.paint_line(mut v, i) }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.left + caret_x - 1.0, s.y_of(row) + 2.0, 2.0, SOURCE_LINE - 4.0), fill: vein.look.ACCENT, radius: 1.0 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.left + caret_x - 1.0, s.y_of(row) + 2.0, 2.0, SOURCE_LINE - 4.0), fill: hematite.look.ACCENT, radius: 1.0 })
         if most > 0.0 {
             let bar = std.f32.max(h * h / full, 28.0)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, top / most * (h - bar - 4.0) + 2.0, 4.0, bar), fill: vein.look.SOFT.with_alpha(0.35), radius: 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, top / most * (h - bar - 4.0) + 2.0, 4.0, bar), fill: hematite.look.SOFT.with_alpha(0.35), radius: 2.0 })
         }
     }
     v.describe_label("Note text")
@@ -112,7 +112,7 @@ pub fn source(mut v: ui.View<vein.app.Msg>, e: vein.editor.Editor, w: f32, h: f3
 }
 
 /// Marks the part of `start..end` on line `i`: a selection, or the underline of text being composed.
-priv fn Sheet.mark(s: Sheet, mut v: ui.View<vein.app.Msg>, i: u64, start: u64, end: u64, underline: bool) {
+priv fn Sheet.mark(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64, start: u64, end: u64, underline: bool) {
     let line = s.lines[i]
     if start == end || end <= line.start || start > line.end { return }
     let x0 = s.left + s.x_of(i, std.num.max(start, line.start))
@@ -120,43 +120,43 @@ priv fn Sheet.mark(s: Sheet, mut v: ui.View<vein.app.Msg>, i: u64, start: u64, e
     let x1 = s.left + s.x_of(i, end) + if end > line.end { 6.0 } else { 0.0 }
     let y = s.y_of(i)
     let _ = v.paint_rect(if underline {
-        ui.PaintRect { at: ui.Rect.new(x0, y + SOURCE_LINE - 3.0, x1 - x0, 1.0), fill: vein.look.ACCENT }
+        ui.PaintRect { at: ui.Rect.new(x0, y + SOURCE_LINE - 3.0, x1 - x0, 1.0), fill: hematite.look.ACCENT }
     } else {
-        ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0, SOURCE_LINE), fill: vein.look.ACCENT.with_alpha(0.24), radius: 2.0 }
+        ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0, SOURCE_LINE), fill: hematite.look.ACCENT.with_alpha(0.24), radius: 2.0 }
     })
 }
 
 /// Draws line `i` as stretches of one kind of character, each at its measured place.
-priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<vein.app.Msg>, i: u64) {
+priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64) {
     let line = s.lines[i]
     let x = s.left
     let at = line.start
     while at < line.end {
         let from = at
-        let what = kind(s.text[at..vein.editor.cluster_end(s.text, at)])
+        let what = kind(s.text[at..hematite.editor.cluster_end(s.text, at)])
         let width: f32 = 0.0
         while at < line.end {
-            let next = vein.editor.cluster_end(s.text, at)
+            let next = hematite.editor.cluster_end(s.text, at)
             if kind(s.text[at..next]) != what { break }
             width += s.widths.of(s.text[at..next])
             at = next
             if what is .Wide { break }
         }
         if what != .Tab {
-            let _ = v.paint_text(s.text[from..at], ui.PaintText { at: ui.Rect.new(x, s.y_of(i), width + 40.0, SOURCE_LINE), color: vein.look.TEXT, font: source_font() })
+            let _ = v.paint_text(s.text[from..at], ui.PaintText { at: ui.Rect.new(x, s.y_of(i), width + 40.0, SOURCE_LINE), color: hematite.look.TEXT, font: source_font() })
         }
         x += width
     }
 }
 
-priv fn Sheet.reply(s: Sheet, e: vein.editor.Editor, move ev: ui.InputEvent) -> ui.Reply<vein.app.Msg> {
+priv fn Sheet.reply(s: Sheet, e: hematite.editor.Editor, move ev: ui.InputEvent) -> ui.Reply<hematite.app.Msg> {
     let top = s.top
     let row = std.f32.clamp((ev.y + top - SOURCE_PAD) / SOURCE_LINE, 0.0, (s.lines.len() - 1).to_f32()).to_u64()
-    let op: vein.editor.Op = match ev.kind {
+    let op: hematite.editor.Op = match ev.kind {
         .Down { button: .Left, clicks } => {
             let spot = std.num.min(s.at_x(row, ev.x - s.left), e.text().len)
             if clicks == 1 { .Press { to: spot, extend: ev.mods.shift } } else {
-                let around = if clicks == 2 { vein.editor.word_around(s.text, spot) } else { vein.editor.paragraph(s.text, spot) }
+                let around = if clicks == 2 { hematite.editor.word_around(s.text, spot) } else { hematite.editor.paragraph(s.text, spot) }
                 .Select { anchor: around.start, caret: around.end }
             }
         }
@@ -182,24 +182,24 @@ priv fn Sheet.reply(s: Sheet, e: vein.editor.Editor, move ev: ui.InputEvent) -> 
 }
 
 /// What a key does to the text, or `.None` for keys that belong to the window.
-priv fn Sheet.keyed(s: Sheet, e: vein.editor.Editor, key: ui.KeyIn, mods: ui.Mods) -> Option<vein.editor.Op> {
+priv fn Sheet.keyed(s: Sheet, e: hematite.editor.Editor, key: ui.KeyIn, mods: ui.Mods) -> Option<hematite.editor.Op> {
     if mods.ctrl { return .None }
     let at = e.sel.caret
     let extend = mods.shift
-    let line = s.lines[vein.editor.line_of(s.lines, at)]
+    let line = s.lines[hematite.editor.line_of(s.lines, at)]
     let page = (s.height / SOURCE_LINE).to_u64()
     let go = match key {
         // With text selected, a plain Left or Right goes to that end of it.
-        .Left => if mods.cmd { line.start } else if mods.opt { vein.editor.word_start(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.start() } else { vein.editor.previous(s.text, at) },
-        .Right => if mods.cmd { line.end } else if mods.opt { vein.editor.word_end(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.end() } else { vein.editor.next(s.text, at) },
+        .Left => if mods.cmd { line.start } else if mods.opt { hematite.editor.word_start(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.start() } else { hematite.editor.previous(s.text, at) },
+        .Right => if mods.cmd { line.end } else if mods.opt { hematite.editor.word_end(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.end() } else { hematite.editor.next(s.text, at) },
         .Home => line.start,
         .End => line.end,
         .Up => return .Some(if mods.cmd { .Go { to: 0, extend, goal: .None } } else { s.climb(e, 1, true, extend) }),
         .Down => return .Some(if mods.cmd { .Go { to: s.text.len, extend, goal: .None } } else { s.climb(e, 1, false, extend) }),
         .PageUp => return .Some(s.climb(e, page, true, extend)),
         .PageDown => return .Some(s.climb(e, page, false, extend)),
-        .Backspace => return .Some(if mods.cmd { .Erase { to: line.start } } else if mods.opt { .Erase { to: vein.editor.word_start(s.text, at) } } else { .Backspace }),
-        .Delete => return .Some(.Erase { to: if mods.opt { vein.editor.word_end(s.text, at) } else { vein.editor.next(s.text, at) } }),
+        .Backspace => return .Some(if mods.cmd { .Erase { to: line.start } } else if mods.opt { .Erase { to: hematite.editor.word_start(s.text, at) } } else { .Backspace }),
+        .Delete => return .Some(.Erase { to: if mods.opt { hematite.editor.word_end(s.text, at) } else { hematite.editor.next(s.text, at) } }),
         .Char { ch: 'a' } => return if mods.cmd { .Some(.Select { anchor: 0, caret: s.text.len }) } else { .None },
         .Char { ch: 'z' } => return if mods.cmd { .Some(if mods.shift { .Redo } else { .Undo }) } else { .None },
         .Enter => return if mods.cmd { .None } else { .Some(.Newline) },
@@ -212,8 +212,8 @@ priv fn Sheet.keyed(s: Sheet, e: vein.editor.Editor, key: ui.KeyIn, mods: ui.Mod
 }
 
 /// Moves the caret `rows` lines up or down, keeping to the column the run of moves began in.
-priv fn Sheet.climb(s: Sheet, e: vein.editor.Editor, rows: u64, up: bool, extend: bool) -> vein.editor.Op {
-    let from = vein.editor.line_of(s.lines, e.sel.caret)
+priv fn Sheet.climb(s: Sheet, e: hematite.editor.Editor, rows: u64, up: bool, extend: bool) -> hematite.editor.Op {
+    let from = hematite.editor.line_of(s.lines, e.sel.caret)
     let x = e.goal ?? s.x_of(from, e.sel.caret)
     if up && from == 0 { return .Go { to: 0, extend, goal: .None } }
     if !up && from + 1 == s.lines.len() { return .Go { to: s.text.len, extend, goal: .None } }

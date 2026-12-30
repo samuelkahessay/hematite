@@ -1,16 +1,16 @@
 /// A note as blocks of styled text, ready to draw. Pure.
 ///
-/// `md` decides the blocks and the inline styles. `vein.links` decides what is a link: each one is
+/// `md` decides the blocks and the inline styles. `hematite.links` decides what is a link: each one is
 /// swapped for a single private character before `md` sees the text, and swapped back afterwards.
-namespace vein.page
+namespace hematite.page
 
 /// What a click on some text does.
 @derive(Eq, Show)
 pub enum Goes {
     Nowhere
-    Note { path: vein.path.NotePath, heading: str }
+    Note { path: hematite.path.NotePath, heading: str }
     /// A link to a note that does not exist. `.None` when no note could satisfy it.
-    Missing { path: Option<vein.path.NotePath> }
+    Missing { path: Option<hematite.path.NotePath> }
     Web { url: str }
 }
 
@@ -86,11 +86,11 @@ priv const MASKS: u64 = 0x1FFE
 priv fn mask_index(c: u32) -> Option<u64> { if c >= FIRST_MASK { .Some((c - FIRST_MASK).to_u64()) } else { .None } }
 
 /// `b` with each outermost link replaced by its private character, and those links in order.
-priv fn mask(b: [u8]) -> (str, Vec<vein.links.Link>) {
-    let kept: Vec<vein.links.Link> = []
+priv fn mask(b: [u8]) -> (str, Vec<hematite.links.Link>) {
+    let kept: Vec<hematite.links.Link> = []
     let out = std.text.Builder.with_capacity(b.len)
     let at: u64 = 0
-    for link in move vein.links.in_text(b) {
+    for link in move hematite.links.in_text(b) {
         if link.span.start < at || kept.len() >= MASKS { continue }
         push_clean(mut out, b[at..link.span.start])
         let _ = out.push_scalar(FIRST_MASK + kept.len().to_u32())
@@ -108,10 +108,10 @@ priv fn push_clean(mut out: std.text.Builder, b: [u8]) {
     }
 }
 
-priv fn goes(ix: vein.index.Index, from: vein.path.NotePath, link: vein.links.Link) -> Goes {
+priv fn goes(ix: hematite.index.Index, from: hematite.path.NotePath, link: hematite.links.Link) -> Goes {
     match ix.resolve(from, link) {
         .Note(id) => .Note { path: ix.notes[id].path.clone(), heading: link.heading.clone() },
-        .Missing => .Missing { path: vein.index.missing_path(from, link) },
+        .Missing => .Missing { path: hematite.index.missing_path(from, link) },
         .File(_) | .Nothing => .Nowhere,
     }
 }
@@ -130,10 +130,10 @@ priv fn Runs.push(mut r: Runs, text: str, look: Look, goes: Goes) {
 }
 
 /// Text shown exactly as written, with its links live.
-priv fn literal(b: [u8], look: Look, ix: vein.index.Index, from: vein.path.NotePath) -> Vec<Run> {
+priv fn literal(b: [u8], look: Look, ix: hematite.index.Index, from: hematite.path.NotePath) -> Vec<Run> {
     let runs = Runs { out: [] }
     let at: u64 = 0
-    for link in vein.links.in_text(b) {
+    for link in hematite.links.in_text(b) {
         if link.span.start < at { continue }
         runs.push(std.text.from_utf8_lossy(b[at..link.span.start]), look, .Nowhere)
         runs.push(link.span.of(b), look, goes(ix, from, link))
@@ -175,7 +175,7 @@ priv fn Reading.now(r: Reading, base: Look) -> Look {
 
 priv fn stepped(n: u64, open: bool) -> u64 { if open { n + 1 } else { n - 1 } }
 
-priv fn Reading.take(mut r: Reading, ev: md.Inline, base: Look, ix: vein.index.Index, from: vein.path.NotePath) {
+priv fn Reading.take(mut r: Reading, ev: md.Inline, base: Look, ix: hematite.index.Index, from: hematite.path.NotePath) {
     match ev {
         .Text { text } => r.runs.push(std.text.from_utf8_lossy(text), r.look, r.goes),
         .Code { text } => r.runs.push(std.text.from_utf8_lossy(text), Look { ink: .Code, ..r.look }, r.goes),
@@ -199,7 +199,7 @@ priv fn Reading.take(mut r: Reading, ev: md.Inline, base: Look, ix: vein.index.I
         }
         .Link { dest, .. } => {
             // Only web and reference links get here: the scanner masked every other kind.
-            r.goes = if vein.links.from_dest(dest) is .Some(link) { goes(ix, from, link) } else { web(std.text.from_utf8_lossy(dest)) }
+            r.goes = if hematite.links.from_dest(dest) is .Some(link) { goes(ix, from, link) } else { web(std.text.from_utf8_lossy(dest)) }
         }
         .EndLink => r.goes = .Nowhere,
         .Image { .. } => {
@@ -216,12 +216,12 @@ priv fn Reading.take(mut r: Reading, ev: md.Inline, base: Look, ix: vein.index.I
 }
 
 /// Inline Markdown as runs.
-priv fn styled(source: [u8], base: Look, cell: bool, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
+priv fn styled(source: [u8], base: Look, cell: bool, ix: hematite.index.Index, from: hematite.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
     let (masked, links) = mask(source)
     unmasked(masked, links, source, base, cell, ix, from, mut inlines)
 }
 
-priv fn unmasked(masked: [u8], links: Vec<vein.links.Link>, source: [u8], base: Look, cell: bool, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
+priv fn unmasked(masked: [u8], links: Vec<hematite.links.Link>, source: [u8], base: Look, cell: bool, ix: hematite.index.Index, from: hematite.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
     let r = Reading { runs: Runs { out: [] }, look: base }
     if cell { inlines.parse_cell(masked) { ev => r.take(ev, base, ix, from) } }
     else { inlines.parse(masked) { ev => r.take(ev, base, ix, from) } }
@@ -240,7 +240,7 @@ priv fn unmasked(masked: [u8], links: Vec<vein.links.Link>, source: [u8], base: 
 }
 
 /// Adds a masked link's own text.
-priv fn swap_in(link: vein.links.Link, source: [u8], look: Look, mut runs: Runs, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) {
+priv fn swap_in(link: hematite.links.Link, source: [u8], look: Look, mut runs: Runs, ix: hematite.index.Index, from: hematite.path.NotePath, mut inlines: md.Inlines) {
     let label = link.label.of(source)
     let to = goes(ix, from, link)
     if look.ink is .Code {
@@ -257,10 +257,10 @@ priv fn swap_in(link: vein.links.Link, source: [u8], look: Look, mut runs: Runs,
 }
 
 /// Reads a whole note.
-pub fn parse(source: str, ix: vein.index.Index, from: vein.path.NotePath) -> Vec<Block> {
+pub fn parse(source: str, ix: hematite.index.Index, from: hematite.path.NotePath) -> Vec<Block> {
     let out: Vec<Block> = []
     let start: u64 = 0
-    if vein.links.frontmatter(source) is .Some(front) {
+    if hematite.links.frontmatter(source) is .Some(front) {
         start = front.end
         let body = std.text.trim_end(front.body.of(source))
         if body.len > 0 { out.push(Block { content: .Properties { runs: literal(body, Look {}, ix, from) } }) }
@@ -314,9 +314,9 @@ pub fn parse(source: str, ix: vein.index.Index, from: vein.path.NotePath) -> Vec
 }
 
 /// A table's rows of cells, header first and without the delimiter row.
-priv fn table_rows(batch: md.Batch, text: md.Span, columns: u64, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Vec<Vec<Run>>> {
+priv fn table_rows(batch: md.Batch, text: md.Span, columns: u64, ix: hematite.index.Index, from: hematite.path.NotePath, mut inlines: md.Inlines) -> Vec<Vec<Vec<Run>>> {
     let rows: Vec<Vec<Vec<Run>>> = []
-    let lines = vein.links.block_pieces(.Table { text, layout: md.TableLayout { start: 0, end: 0, body: 0 } }, text, batch.text)
+    let lines = hematite.links.block_pieces(.Table { text, layout: md.TableLayout { start: 0, end: 0, body: 0 } }, text, batch.text)
     for n in 0..lines.len() {
         if n == 1 || lines[n].is_empty() { continue }
         let source = lines[n].slice(batch.text)
@@ -347,6 +347,6 @@ pub fn heading_at(blocks: Vec<Block>, heading: str) -> Option<u64> {
 
 priv fn letters(s: view str) -> str {
     let out = std.text.Builder.with_capacity(s.len)
-    for c in vein.path.fold(s).chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
+    for c in hematite.path.fold(s).chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
     out.finish()
 }

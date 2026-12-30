@@ -1,7 +1,7 @@
 /// What the command line prints: one struct per command, and how it is read from the index. Pure.
 ///
 /// In every report `path` is a vault path and `target` is what a link says it leads to.
-namespace vein.report
+namespace hematite.report
 
 @derive(std.Json)
 pub struct Graph {
@@ -79,11 +79,11 @@ pub struct Trash {
     pub to: str
 }
 
-pub fn graph(ix: vein.index.Index) -> Graph {
+pub fn graph(ix: hematite.index.Index) -> Graph {
     Graph { notes: ix.notes.len(), edges: [[edge.0.clone(), edge.1.clone()] for edge in ix.edges()] }
 }
 
-pub fn notes(ix: vein.index.Index) -> Notes {
+pub fn notes(ix: hematite.index.Index) -> Notes {
     let rows: Vec<NoteRow> = []
     for id in 0..ix.notes.len() {
         let path = ix.notes[id].path
@@ -94,7 +94,7 @@ pub fn notes(ix: vein.index.Index) -> Notes {
     Notes { notes: rows }
 }
 
-pub fn links(ix: vein.index.Index, id: u64) -> Links {
+pub fn links(ix: hematite.index.Index, id: u64) -> Links {
     let out: Vec<LinkOut> = []
     for spot in spots(ix, id) {
         let path: Option<str> = match ix.targets[id][spot.link] {
@@ -117,18 +117,18 @@ pub fn links(ix: vein.index.Index, id: u64) -> Links {
 }
 
 /// The links that lead nowhere. A Markdown link to a folder, a hidden file or a place outside the
-/// vault is not among them, because vein can't say that it is wrong.
-pub fn broken(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>) -> Broken {
+/// vault is not among them, because Hematite can't say that it is wrong.
+pub fn broken(ix: hematite.index.Index, folders: Vec<hematite.path.FolderPath>) -> Broken {
     let known: Set<str> = Set.new()
-    for folder in folders { let _ = known.insert(vein.path.fold(folder.text())) }
+    for folder in folders { let _ = known.insert(hematite.path.fold(folder.text())) }
     let out: Vec<BrokenLink> = []
     for id in 0..ix.notes.len() {
         for spot in spots(ix, id) {
             let target = ix.notes[id].links[spot.link].target
             let lost = match ix.targets[id][spot.link] {
                 .Missing => true,
-                .Nothing => vein.path.resolve(ix.notes[id].path.folder(), target) is .Some(path)
-                    && (try vein.path.FolderPath.parse(path)) is .Ok(_) && !known.contains(vein.path.fold(path)),
+                .Nothing => hematite.path.resolve(ix.notes[id].path.folder(), target) is .Some(path)
+                    && (try hematite.path.FolderPath.parse(path)) is .Ok(_) && !known.contains(hematite.path.fold(path)),
                 .Note(_) | .File(_) => false,
             }
             if lost { out.push(BrokenLink { path: ix.notes[id].path.text().to_owned(), line: spot.line, target: target.clone() }) }
@@ -137,15 +137,15 @@ pub fn broken(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>) -> Broke
     Broken { links: out }
 }
 
-pub fn search(ix: vein.index.Index, text: str) -> Search {
-    let found = vein.search.find(ix, text)
+pub fn search(ix: hematite.index.Index, text: str) -> Search {
+    let found = hematite.search.find(ix, text)
     Search {
         notes: [ix.notes[id].path.text().to_owned() for id in found.titles]
         lines: [Line { path: ix.notes[line.note].path.text().to_owned(), line: line.number, text: line.text.clone() } for line in found.lines]
     }
 }
 
-pub fn moved(m: vein.index.Move, done: vein.vault.Moved) -> Move {
+pub fn moved(m: hematite.index.Move, done: hematite.vault.Moved) -> Move {
     let (from, to) = match m {
         .Note { from, to } => (from.text().to_owned(), to.text().to_owned()),
         .Folder { from, to } => (from.text().to_owned(), to.text().to_owned()),
@@ -164,10 +164,10 @@ priv struct Spot {
 }
 
 /// Whether a link in note `id` leads anywhere but back to that note.
-priv fn leaves(target: vein.index.Target, id: u64) -> bool { target != .Note(id) }
+priv fn leaves(target: hematite.index.Target, id: u64) -> bool { target != .Note(id) }
 
 /// The links in note `id` to anything but itself, from top to bottom.
-priv fn spots(ix: vein.index.Index, id: u64) -> Vec<Spot> {
+priv fn spots(ix: hematite.index.Index, id: u64) -> Vec<Spot> {
     let links = ix.notes[id].links
     let out = [Spot { link, line: 1 } for link in 0..links.len() if leaves(ix.targets[id][link], id)]
     out.sort_by { a, b => links[a.link].span.start.cmp(links[b.link].span.start) }
@@ -184,6 +184,6 @@ priv fn spots(ix: vein.index.Index, id: u64) -> Vec<Spot> {
     out
 }
 
-priv fn around(ix: vein.index.Index, id: u64, spot: Spot) -> str {
-    vein.index.context(ix.notes[id].text ?? "", ix.notes[id].links[spot.link].span)
+priv fn around(ix: hematite.index.Index, id: u64, spot: Spot) -> str {
+    hematite.index.context(ix.notes[id].text ?? "", ix.notes[id].links[spot.link].span)
 }

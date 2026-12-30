@@ -1,4 +1,4 @@
-namespace vein
+namespace hematite
 
 test "arguments" {
     assert parse_args([]) == .Open(.None)
@@ -47,7 +47,7 @@ priv struct Said {
 }
 
 priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("vein")?
+    let temp = std.r#test.TempDir.with_prefix("hematite")?
     errdefer temp.close_quiet()
     for file in files {
         let path = temp.join(file.0)?
@@ -57,8 +57,8 @@ priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env }
     Bench { temp }
 }
 
-/// Runs `vein NAME FOLDER REST...`.
-priv fn Bench.vein(b: Bench, name: str, rest: Vec<str>) -> Said needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+/// Runs `hematite NAME FOLDER REST...`.
+priv fn Bench.hematite(b: Bench, name: str, rest: Vec<str>) -> Said needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let args: Vec<str> = [name.clone(), b.temp.path()]
@@ -89,7 +89,7 @@ priv fn Bench.everything(b: Bench) -> Vec<(str, std.sys.Stat, Vec<u8>)> needs { 
 }
 
 priv fn ok(json: str) -> Said { Said { code: 0, out: "$json\n", err: "" } }
-priv fn refused(why: str) -> Said { Said { code: 1, out: "", err: "vein: $why\n" } }
+priv fn refused(why: str) -> Said { Said { code: 1, out: "", err: "hematite: $why\n" } }
 
 /// A vault with a missing link, a link in code, a file, a folder, and names with spaces and accents.
 priv fn garden() -> Vec<(str, str)> {
@@ -106,7 +106,7 @@ test "notes lists every note with its links out and in" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let b = bench(garden())?
         defer b.temp.close_quiet()
-        assert b.vein("notes", [])? == ok(r#"{"notes":[{"path":"Beds/Café au lait.md","title":"Café au lait","out":1,"in":1},{"path":"Beds/Soil.md","title":"Soil","out":2,"in":3},{"path":"Home.md","title":"Home","out":6,"in":1}]}"#)
+        assert b.hematite("notes", [])? == ok(r#"{"notes":[{"path":"Beds/Café au lait.md","title":"Café au lait","out":1,"in":1},{"path":"Beds/Soil.md","title":"Soil","out":2,"in":3},{"path":"Home.md","title":"Home","out":6,"in":1}]}"#)
     }
 }
 
@@ -115,15 +115,15 @@ test "links gives both directions with their lines, and skips code" {
         let b = bench(garden())?
         defer b.temp.close_quiet()
         let soil = ok(r#"{"path":"Beds/Soil.md","out":[{"target":"Home","path":"Home.md","line":2,"text":"up: \"[[Home]]\""},{"target":"Café au lait","path":"Beds/Café au lait.md","line":4,"text":"Clay. [[#Later]] [[Café au lait]]"}],"in":[{"path":"Beds/Café au lait.md","line":1,"text":"Grounds for the [[soil]]."},{"path":"Home.md","line":3,"text":"- see [[Soil]] and [[Ghost|a ghost]]"},{"path":"Home.md","line":9,"text":"[soil](Beds/Soil.md)"}]}"#)
-        for name in ["Soil", "soil", "Beds/Soil", "Beds/Soil.md", "/beds/soil.md"] { assert b.vein("links", [name.clone()])? == soil }
-        let home = std.json.decode<vein.report.Links>(b.vein("links", ["Home"])?.out)?
+        for name in ["Soil", "soil", "Beds/Soil", "Beds/Soil.md", "/beds/soil.md"] { assert b.hematite("links", [name.clone()])? == soil }
+        let home = std.json.decode<hematite.report.Links>(b.hematite("links", ["Home"])?.out)?
         assert ["${link.line} ${link.target} ${link.path ?? "-"}" for link in home.out] == [
             "3 Soil Beds/Soil.md", "3 Ghost -", "4 img/plan.png img/plan.png", "4 img/gone.png -", "4 Beds/ -", "9 Beds/Soil.md Beds/Soil.md",
         ]
-        let cafe = std.json.decode<vein.report.Links>(b.vein("links", ["cafe\u{301} AU lait"])?.out)?
+        let cafe = std.json.decode<hematite.report.Links>(b.hematite("links", ["cafe\u{301} AU lait"])?.out)?
         assert cafe.path == "Beds/Café au lait.md"
         for name in ["Ghost", "../Home", "Beds", ".hidden/Secret", "img/plan.png", ""] {
-            assert b.vein("links", [name.clone()])? == refused("“$name” is not in the vault.")
+            assert b.hematite("links", [name.clone()])? == refused("“$name” is not in the vault.")
         }
     }
 }
@@ -132,10 +132,10 @@ test "search finds titles and lines, code included" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let b = bench(garden())?
         defer b.temp.close_quiet()
-        assert b.vein("search", ["CAFE\u{301}"])? == ok(r#"{"notes":["Beds/Café au lait.md"],"lines":[{"path":"Beds/Soil.md","line":4,"text":"Clay. [[#Later]] [[Café au lait]]"}]}"#)
-        assert b.vein("search", ["not a link]]"])? == ok(r#"{"notes":[],"lines":[{"path":"Home.md","line":7,"text":"[[Soil]] [[Not a link]]"}]}"#)
-        assert b.vein("search", ["nowhere"])? == ok(r#"{"notes":[],"lines":[]}"#)
-        assert b.vein("search", ["- see"])?.code == 0
+        assert b.hematite("search", ["CAFE\u{301}"])? == ok(r#"{"notes":["Beds/Café au lait.md"],"lines":[{"path":"Beds/Soil.md","line":4,"text":"Clay. [[#Later]] [[Café au lait]]"}]}"#)
+        assert b.hematite("search", ["not a link]]"])? == ok(r#"{"notes":[],"lines":[{"path":"Home.md","line":7,"text":"[[Soil]] [[Not a link]]"}]}"#)
+        assert b.hematite("search", ["nowhere"])? == ok(r#"{"notes":[],"lines":[]}"#)
+        assert b.hematite("search", ["- see"])?.code == 0
     }
 }
 
@@ -143,9 +143,9 @@ test "broken lists what leads nowhere, and not folders, outside places or code" 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let b = bench(garden())?
         defer b.temp.close_quiet()
-        assert b.vein("broken", [])? == ok(r#"{"links":[{"path":"Home.md","line":3,"target":"Ghost"},{"path":"Home.md","line":4,"target":"img/gone.png"}]}"#)
+        assert b.hematite("broken", [])? == ok(r#"{"links":[{"path":"Home.md","line":3,"target":"Ghost"},{"path":"Home.md","line":4,"target":"img/gone.png"}]}"#)
         std.sys.Fs.write_atomic(b.temp.join("Beds/More.md")?, "[a](../img) [b](../../up.pdf) [c](../.hidden/x.pdf) [d](https://x.y/z) [e](no%20such.md)")?
-        let links = std.json.decode<vein.report.Broken>(b.vein("broken", [])?.out)?.links
+        let links = std.json.decode<hematite.report.Broken>(b.hematite("broken", [])?.out)?.links
         assert ["${link.path} ${link.target}" for link in links] == ["Beds/More.md no such.md", "Home.md Ghost", "Home.md img/gone.png"]
     }
 }
@@ -154,7 +154,7 @@ test "graph prints what it always has" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let b = bench([("a.md", "[[b]] [[Ghost]]"), ("b.md", "")])?
         defer b.temp.close_quiet()
-        assert b.vein("graph", [])? == ok(r#"{"notes":2,"edges":[["a.md","?Ghost"],["a.md","b.md"]]}"#)
+        assert b.hematite("graph", [])? == ok(r#"{"notes":2,"edges":[["a.md","?Ghost"],["a.md","b.md"]]}"#)
     }
 }
 
@@ -163,9 +163,9 @@ test "new writes standard input to a new note and never over a file" {
         let b = bench(garden())?
         defer b.temp.close_quiet()
         std.sys.Stdio.Capture.feed_text("# Été\r\n[[Home]]")
-        assert b.vein("new", ["Plans/2027/Été à venir"])? == ok(r#"{"path":"Plans/2027/Été à venir.md"}"#)
+        assert b.hematite("new", ["Plans/2027/Été à venir"])? == ok(r#"{"path":"Plans/2027/Été à venir.md"}"#)
         assert b.disk("Plans/2027/Été à venir.md")? == "# Été\r\n[[Home]]"
-        assert b.vein("new", ["BEDS/Empty.md"])? == ok(r#"{"path":"Beds/Empty.md"}"#)
+        assert b.hematite("new", ["BEDS/Empty.md"])? == ok(r#"{"path":"Beds/Empty.md"}"#)
         assert b.disk("Beds/Empty.md")? == ""
 
         let before = b.everything()?
@@ -184,11 +184,11 @@ test "new writes standard input to a new note and never over a file" {
             ("Home.md/x.md", "“Home.md” is not a folder."),
         ] {
             std.sys.Stdio.Capture.feed_text("mine")
-            assert b.vein("new", [path.clone()])? == refused(why)
+            assert b.hematite("new", [path.clone()])? == refused(why)
         }
         let bytes: Vec<u8> = [0xff, 0xfe]
         std.sys.Stdio.Capture.feed(bytes)
-        assert b.vein("new", ["raw.md"])? == refused("Standard input is not UTF-8.")
+        assert b.hematite("new", ["raw.md"])? == refused("Standard input is not UTF-8.")
         assert b.everything()? == before
     }
 }
@@ -207,9 +207,9 @@ test "move reports where the note went, and a dry run gives the same words and w
             ("home.md", "home.md", r#"{"from":"home.md","to":"home.md","changed":[],"failed":[]}"#),
         ] {
             let before = b.everything()?
-            assert b.vein("move", [from.clone(), to.clone(), "--dry-run"])? == ok(want)
+            assert b.hematite("move", [from.clone(), to.clone(), "--dry-run"])? == ok(want)
             assert b.everything()? == before
-            assert b.vein("move", [from.clone(), to.clone()])? == ok(want)
+            assert b.hematite("move", [from.clone(), to.clone()])? == ok(want)
         }
         assert b.disk("home.md")? == "# Home\n\n- see [[Terre à pot]] and [[Ghost|a ghost]]\n![plan](Pictures/plan.png) ![no](img/gone.png) [beds](Beds/)\n\n```\n[[Soil]] [[Not a link]]\n```\n> [soil](Terre%20à%20pot.md)\n"
         assert b.disk("Terre à pot.md")? == "---\nup: \"[[Home]]\"\n---\r\nClay. [[#Later]] [[Café au lait]]\r\n"
@@ -242,16 +242,16 @@ test "a move refuses a name with two meanings, and one that would land on someth
             ("pic.png", "New", "“pic.png” is not in the vault."),
             ("/", "New", "“/” is not in the vault."),
         ] {
-            assert b.vein("move", [from.clone(), to.clone(), "--dry-run"])? == refused(why)
-            assert b.vein("move", [from.clone(), to.clone()])? == refused(why)
+            assert b.hematite("move", [from.clone(), to.clone(), "--dry-run"])? == refused(why)
+            assert b.hematite("move", [from.clone(), to.clone()])? == refused(why)
         }
-        assert b.vein("links", ["Note"])? == refused("“Note” can mean Note.md, a/Note.md, a/b/Note.md. Give one of these paths.")
+        assert b.hematite("links", ["Note"])? == refused("“Note” can mean Note.md, a/Note.md, a/b/Note.md. Give one of these paths.")
         assert b.everything()? == before
         // Each path in the list is one the command takes.
-        assert b.vein("move", ["Note.md", "Top"])?.code == 0
-        assert b.vein("move", ["plans/", "Old plans"])?.code == 0
-        assert b.vein("move", ["plans.md", "Plan"])?.code == 0
-        assert b.vein("move", ["a/b/Note.md", "b"])?.code == 0
+        assert b.hematite("move", ["Note.md", "Top"])?.code == 0
+        assert b.hematite("move", ["plans/", "Old plans"])?.code == 0
+        assert b.hematite("move", ["plans.md", "Plan"])?.code == 0
+        assert b.hematite("move", ["a/b/Note.md", "b"])?.code == 0
     }
 }
 
@@ -263,13 +263,13 @@ test "a move that can't update a note says so, fails, and still reports" {
         let want = Said {
             code: 1,
             out: "{\"from\":\"Old.md\",\"to\":\"New.md\",\"changed\":[\"a.md\",\"stuck.md\"],\"failed\":[\"linked.md\"]}\n",
-            err: "vein: could not update the links in linked.md\n",
+            err: "hematite: could not update the links in linked.md\n",
         }
-        assert b.vein("move", ["Old", "New", "--dry-run"])? == want
-        assert b.vein("move", ["Old", "New"])? == want
+        assert b.hematite("move", ["Old", "New", "--dry-run"])? == want
+        assert b.hematite("move", ["Old", "New"])? == want
         assert b.disk(".real/z.md")? == "[[Old]]"
         // No wiki link can spell this name.
-        let hashed = std.json.decode<vein.report.Move>(b.vein("move", ["New", "C#"])?.out)?
+        let hashed = std.json.decode<hematite.report.Move>(b.hematite("move", ["New", "C#"])?.out)?
         assert hashed.changed.is_empty()
         assert hashed.failed == ["a.md", "stuck.md"]
     }
@@ -279,10 +279,10 @@ test "trash takes a note or a folder by its path only" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let b = bench([("Soil.md", "top"), ("Beds/Soil.md", "bed"), ("Beds/Only.md", ""), ("Pots/x.md", "x"), ("pic.png", "p")])?
         defer b.temp.close_quiet()
-        for name in ["Only", "pic.png", "../Soil.md", "", "/", ".trash"] { assert b.vein("trash", [name.clone()])? == refused("“$name” is not in the vault.") }
-        assert b.vein("trash", ["Beds/Soil.md"])? == ok(r#"{"from":"Beds/Soil.md","to":".trash/Soil.md"}"#)
-        assert b.vein("trash", ["soil"])? == ok(r#"{"from":"Soil.md","to":".trash/Soil 2.md"}"#)
-        assert b.vein("trash", ["Pots"])? == ok(r#"{"from":"Pots","to":".trash/Pots"}"#)
+        for name in ["Only", "pic.png", "../Soil.md", "", "/", ".trash"] { assert b.hematite("trash", [name.clone()])? == refused("“$name” is not in the vault.") }
+        assert b.hematite("trash", ["Beds/Soil.md"])? == ok(r#"{"from":"Beds/Soil.md","to":".trash/Soil.md"}"#)
+        assert b.hematite("trash", ["soil"])? == ok(r#"{"from":"Soil.md","to":".trash/Soil 2.md"}"#)
+        assert b.hematite("trash", ["Pots"])? == ok(r#"{"from":"Pots","to":".trash/Pots"}"#)
         assert b.disk(".trash/Soil.md")? == "bed"
         assert b.disk(".trash/Soil 2.md")? == "top"
         assert b.disk(".trash/Pots/x.md")? == "x"
@@ -295,9 +295,9 @@ test "a file that can't be used is named on standard error" {
         defer b.temp.close_quiet()
         let bytes: Vec<u8> = [0x66, 0xff]
         std.sys.Fs.write(b.temp.join("raw.md")?, bytes)?
-        let said = b.vein("search", ["f"])?
+        let said = b.hematite("search", ["f"])?
         assert said.code == 0 && said.out == "{\"notes\":[],\"lines\":[]}\n"
-        assert said.err == "vein: “raw.md” is not UTF-8, so its text and links are left out\n"
+        assert said.err == "hematite: “raw.md” is not UTF-8, so its text and links are left out\n"
         assert run(.Notes("/no/such/folder")) == 1
         assert run(.Wrong) == 2
     }
@@ -317,16 +317,16 @@ priv fn after(path: str, from: str, to: str) -> str {
     if std.text.starts_with(path, "$from/") { "$to${path[from.len..path.len]}" } else { path.clone() }
 }
 
-priv fn index_of(b: Bench) -> vein.index.Index needs { std.sys.Fs } fails { vein.vault.Trouble } {
-    let listing = vein.vault.Vault.open(b.temp.path())?.load([])
-    vein.index.Index.new(listing.notes, listing.files)
+priv fn index_of(b: Bench) -> hematite.index.Index needs { std.sys.Fs } fails { hematite.vault.Trouble } {
+    let listing = hematite.vault.Vault.open(b.temp.path())?.load([])
+    hematite.index.Index.new(listing.notes, listing.files)
 }
 
 /// The notes a plain name could find.
-priv fn namesakes(ix: vein.index.Index, id: u64) -> u64 {
-    let title = vein.path.fold(ix.notes[id].path.title())
+priv fn namesakes(ix: hematite.index.Index, id: u64) -> u64 {
+    let title = hematite.path.fold(ix.notes[id].path.title())
     let count: u64 = 0
-    for note in ix.notes { if vein.path.fold(note.path.title()) == title { count += 1 } }
+    for note in ix.notes { if hematite.path.fold(note.path.title()) == title { count += 1 } }
     count
 }
 
@@ -340,18 +340,18 @@ test "after any move every link leads to the same place, and nothing new is brok
         let all = names.items()
         let files: Vec<(str, str)> = [("a/pic 1.png", "p"), ("Old beds/keep.txt", "k")]
         for path in all {
-            let home = vein.path.NotePath.parse("$path.md")?.folder()
+            let home = hematite.path.NotePath.parse("$path.md")?.folder()
             let text = "---\nup: \"[[${all[d.pick(9)]}]]\"\n---\n"
             for _ in 0..5 {
                 let to = all[d.pick(9)].clone()
-                let near = vein.path.relative(home, "$to.md")
+                let near = hematite.path.relative(home, "$to.md")
                 match d.pick(7) {
                     0 | 1 => text.push("see [[${to[std.text.rskip_bytes(to, to.len) { c => c != '/' }..to.len]}]]\r\n")
                     2 => text.push("- ![[$to#H|x]]\n")
-                    3 => text.push("[t](${vein.links.encode_path(near, false)}#h) [[Ghost]]\n")
+                    3 => text.push("[t](${hematite.links.encode_path(near, false)}#h) [[Ghost]]\n")
                     4 => text.push("[t](<$near>) [g](ghost.md)\n")
-                    5 => text.push("\n[r]: ${vein.links.encode_path(near, false)}\n")
-                    _ => text.push("![p](${vein.links.encode_path(vein.path.relative(home, "a/pic 1.png"), false)})\n")
+                    5 => text.push("\n[r]: ${hematite.links.encode_path(near, false)}\n")
+                    _ => text.push("![p](${hematite.links.encode_path(hematite.path.relative(home, "a/pic 1.png"), false)})\n")
                 }
             }
             text.push("\n```\n[[Note]] [t](Plan%20B.md)\n```\n")
@@ -364,7 +364,7 @@ test "after any move every link leads to the same place, and nothing new is brok
         let kept: u64 = 0
         for _ in 0..24 {
             let old = index_of(b)?
-            let lost = std.json.decode<vein.report.Broken>(b.vein("broken", [])?.out)?.links
+            let lost = std.json.decode<hematite.report.Broken>(b.hematite("broken", [])?.out)?.links
             let from = if d.pick(3) == 0 { ["a/", "a/b/", "Old beds/", "Été/"][d.pick(4)].clone() } else { old.notes[d.pick(old.notes.len())].path.text().to_owned() }
             let to = match d.pick(3) {
                 0 => ["/", "a/", "Old beds/", "Été/"][d.pick(4)].clone(),
@@ -372,22 +372,22 @@ test "after any move every link leads to the same place, and nothing new is brok
                 _ => ["Été", "x/y", "a/Fresh", "Note 3"][d.pick(4)].clone(),
             }
             let before = b.everything()?
-            let dry = b.vein("move", [from.clone(), to.clone(), "--dry-run"])?
+            let dry = b.hematite("move", [from.clone(), to.clone(), "--dry-run"])?
             assert b.everything()? == before
-            assert b.vein("move", [from.clone(), to.clone()])? == dry
+            assert b.hematite("move", [from.clone(), to.clone()])? == dry
             if dry.code != 0 {
                 assert dry.out == "" && b.everything()? == before
                 continue
             }
             done += 1
-            let m = std.json.decode<vein.report.Move>(dry.out)?
+            let m = std.json.decode<hematite.report.Move>(dry.out)?
             let new = index_of(b)?
             let files = [after(file, m.from, m.to) for file in old.files]
             files.sort()
             assert new.notes.len() == old.notes.len() && new.files == files
             for id in 0..old.notes.len() {
                 let path = old.notes[id].path.text().to_owned()
-                let .Some(now) = new.id_of(vein.path.NotePath.parse(after(path, m.from, m.to))?) else { assert false; continue }
+                let .Some(now) = new.id_of(hematite.path.NotePath.parse(after(path, m.from, m.to))?) else { assert false; continue }
                 let same_text = new.notes[now].text == old.notes[id].text
                 assert same_text != m.changed.contains(new.notes[now].path.text().to_owned())
                 assert new.notes[now].links.len() == old.notes[id].links.len()
@@ -411,7 +411,7 @@ test "after any move every link leads to the same place, and nothing new is brok
                     assert new.notes[now].links[i].target == link.target
                 }
             }
-            let lost_now = std.json.decode<vein.report.Broken>(b.vein("broken", [])?.out)?.links
+            let lost_now = std.json.decode<hematite.report.Broken>(b.hematite("broken", [])?.out)?.links
             let places = ["${after(link.path, m.from, m.to)}:${link.line}" for link in lost]
             places.sort()
             let places_now = ["${link.path}:${link.line}" for link in lost_now]

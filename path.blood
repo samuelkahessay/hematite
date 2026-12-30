@@ -3,7 +3,7 @@
 /// `NotePath` and `FolderPath` can only be made by the parsers here, which refuse absolute paths,
 /// `.`, `..`, empty segments and dot-prefixed segments. Code holding one can therefore join it to
 /// the vault root without another check.
-namespace vein.path
+namespace hematite.path
 
 @derive(Copy, Eq, Show)
 pub enum PathRefused {

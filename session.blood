@@ -1,5 +1,5 @@
 /// What the app reopens with: the vault, the note and the window's place.
-namespace vein.session
+namespace hematite.session
 
 /// The window's frame in points. `y` grows upwards, as macOS counts it.
 @derive(Copy, Eq, Show, std.Json)

@@ -2,7 +2,7 @@
 ///
 /// The reading view, backlinks, rename and the graph all start from `in_text`, run over the blocks
 /// the Markdown parser reports, so they cannot disagree about code, escapes or brackets.
-namespace vein.links
+namespace hematite.links
 
 @derive(Copy, Eq, Show)
 pub struct Span {
@@ -257,7 +257,7 @@ priv fn file_link(b: [u8], dest: Dest, style: Style, span: Span, label: Span) ->
     let end = std.text.find_byte_in(raw, 0, raw.len, '#')
     let anchor = unescape(raw[std.num.min(end + 1, raw.len)..raw.len].clone())
     // A `?` starts a query, unless what follows makes this a note's name.
-    if !vein.path.is_note_name(raw[0..end]) { end = std.text.find_byte_in(raw, 0, end, '?') }
+    if !hematite.path.is_note_name(raw[0..end]) { end = std.text.find_byte_in(raw, 0, end, '?') }
     if end == 0 { return .None }
     let escaped = unescape(raw[0..end].clone())
     let path = Span { start: dest.span.start, end: dest.span.start + end }

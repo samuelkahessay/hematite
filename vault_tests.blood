@@ -1,8 +1,8 @@
-namespace vein.vault
+namespace hematite.vault
 
 /// A temp directory holding `files`, given as path and text.
 priv fn filled(files: Vec<(str, str)>) -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("vein")?
+    let temp = std.r#test.TempDir.with_prefix("hematite")?
     errdefer temp.close_quiet()
     for file in files {
         let path = temp.join(file.0)?
@@ -12,8 +12,8 @@ priv fn filled(files: Vec<(str, str)>) -> std.r#test.TempDir needs { std.sys.Fs,
     temp
 }
 
-priv fn note(path: str) -> vein.path.NotePath fails { vein.path.PathRefused } { vein.path.NotePath.parse(path)? }
-priv fn folder(path: str) -> vein.path.FolderPath fails { vein.path.PathRefused } { vein.path.FolderPath.parse(path)? }
+priv fn note(path: str) -> hematite.path.NotePath fails { hematite.path.PathRefused } { hematite.path.NotePath.parse(path)? }
+priv fn folder(path: str) -> hematite.path.FolderPath fails { hematite.path.PathRefused } { hematite.path.FolderPath.parse(path)? }
 
 priv fn note_paths(l: Listing) -> Vec<str> {
     let out = [n.path.text().to_owned() for n in l.notes]
@@ -206,12 +206,12 @@ test "a move rewrites the notes it can, names the rest, and a dry run says the s
         std.sys.Fs.symlink("$root/.real.md", "$root/linked.md")?
         let v = Vault.open(root)?
         let l = v.load([])
-        let ix = vein.index.Index.new(l.notes, l.files)
+        let ix = hematite.index.Index.new(l.notes, l.files)
         std.sys.Fs.write_atomic("$root/changed.md", "theirs [[Old]]")?
         std.sys.Fs.remove("$root/gone.md")?
         let _ = sh("chmod 444 \"$1/locked.md\" && chmod 555 \"$1/shut\"", root)?
         defer { let _: Option<str> = try sh("chmod 755 \"$1/shut\"", root) }
-        let m = vein.index.Move.Note { from: note("Old.md")?, to: note("new place/New.md")? }
+        let m = hematite.index.Move.Note { from: note("Old.md")?, to: note("new place/New.md")? }
         let want = Moved { changed: ["new place/New.md", "in/a.md"], failed: ["changed.md", "gone.md", "linked.md", "locked.md", "shut/b.md"] }
 
         let dry = v.move_linked(ix, m, true)?
@@ -241,12 +241,12 @@ test "a move that can't happen fails the same way in a dry run" {
         std.sys.Fs.symlink(outside.path(), "$root/link")?
         let v = Vault.open(root)?
         let l = v.load([])
-        let ix = vein.index.Index.new(l.notes, l.files)
+        let ix = hematite.index.Index.new(l.notes, l.files)
         let _ = sh("chmod 555 \"$1/shut\"", root)?
         defer { let _: Option<str> = try sh("chmod 755 \"$1/shut\"", root) }
         for (m, why) in [
-            (vein.index.Move.Note { from: note("a.md")?, to: note("b.md")? }, "“b.md” already exists."),
-            (.Note { from: note("a.md")?, to: note("link/a.md")? }, "“link” is a link to somewhere else, so vein won't change it."),
+            (hematite.index.Move.Note { from: note("a.md")?, to: note("b.md")? }, "“b.md” already exists."),
+            (.Note { from: note("a.md")?, to: note("link/a.md")? }, "“link” is a link to somewhere else, so Hematite won't change it."),
             (.Note { from: note("a.md")?, to: note("b.md/a.md")? }, "“b.md” is not a folder."),
             (.Note { from: note("nope.md")?, to: note("x/y.md")? }, "“nope.md” is not there."),
             (.Note { from: note("shut/d.md")?, to: note("d.md")? }, "“shut/d.md”: permission denied."),

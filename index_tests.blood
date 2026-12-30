@@ -1,19 +1,19 @@
-namespace vein.index
+namespace hematite.index
 
 /// An index over `path: text` pairs. Paths that are not notes are other files.
-priv fn vault(files: Vec<(str, str)>) -> Index fails { vein.path.PathRefused } {
+priv fn vault(files: Vec<(str, str)>) -> Index fails { hematite.path.PathRefused } {
     let notes: Vec<Note> = []
     let others: Vec<str> = []
     for file in files {
-        if vein.path.is_note_name(file.0) { notes.push(Note.new(vein.path.NotePath.parse(file.0)?, .Some(file.1.clone()))) }
+        if hematite.path.is_note_name(file.0) { notes.push(Note.new(hematite.path.NotePath.parse(file.0)?, .Some(file.1.clone()))) }
         else { others.push(file.0.clone()) }
     }
     Index.new(notes, others)
 }
 
 /// Where the first link of `from` leads, as a path, `?name`, or `-`.
-priv fn leads(ix: Index, from: str) -> str fails { vein.path.PathRefused } {
-    let id = ix.id_of(vein.path.NotePath.parse(from)?) ?? 0
+priv fn leads(ix: Index, from: str) -> str fails { hematite.path.PathRefused } {
+    let id = ix.id_of(hematite.path.NotePath.parse(from)?) ?? 0
     match ix.targets[id][0] {
         .Note(to) => ix.notes[to].path.text().to_owned(),
         .File(to) => ix.files[to].clone(),
@@ -119,8 +119,8 @@ priv fn after(ix: Index, m: Move) -> Vec<(str, str)> {
     out
 }
 
-priv fn note_move(from: str, to: str) -> Move fails { vein.path.PathRefused } {
-    .Note { from: vein.path.NotePath.parse(from)?, to: vein.path.NotePath.parse(to)? }
+priv fn note_move(from: str, to: str) -> Move fails { hematite.path.PathRefused } {
+    .Note { from: hematite.path.NotePath.parse(from)?, to: hematite.path.NotePath.parse(to)? }
 }
 
 test "a rename rewrites links to the note and keeps how each was written" {
@@ -181,7 +181,7 @@ test "a folder rename keeps links into, out of and within it" {
         ("a/One.md", "[[Two]] [t](Two.md) [o](../Out.md) [[a/Two]]"), ("a/Two.md", ""), ("a/pic.png", ""),
         ("Out.md", "[[a/One|1]] [[One]] [t](a/One.md) ![[a/pic.png]] ![p](a/pic.png)"),
     ])?
-    let m = Move.Folder { from: vein.path.FolderPath.parse("a")?, to: vein.path.FolderPath.parse("deep/z")? }
+    let m = Move.Folder { from: hematite.path.FolderPath.parse("a")?, to: hematite.path.FolderPath.parse("deep/z")? }
     assert after(ix, m) == [
         ("Out.md", "[[deep/z/One|1]] [[One]] [t](deep/z/One.md) ![[deep/z/pic.png]] ![p](deep/z/pic.png)"),
         ("deep/z/One.md", "[[Two]] [t](Two.md) [o](../../Out.md) [[deep/z/Two]]"),
@@ -229,7 +229,7 @@ test "after any move, links to what moved and relative links inside it still lea
         all.sort()
         let files: Vec<(str, str)> = []
         for path in all {
-            let from = vein.path.NotePath.parse("$path.md")?.folder()
+            let from = hematite.path.NotePath.parse("$path.md")?.folder()
             let text = ""
             for _ in 0..4 {
                 let to = all[d.pick(all.len())].clone()
@@ -237,15 +237,15 @@ test "after any move, links to what moved and relative links inside it still lea
                 match d.pick(4) {
                     0 => text.push("[[$bare]] ")
                     1 => text.push("![[$to#H|x]] ")
-                    2 => text.push("[t](${vein.links.encode_path(vein.path.relative(from, "$to.md"), false)}#h) ")
-                    _ => text.push("[t](<${vein.path.relative(from, "$to.md")}>) ")
+                    2 => text.push("[t](${hematite.links.encode_path(hematite.path.relative(from, "$to.md"), false)}#h) ")
+                    _ => text.push("[t](<${hematite.path.relative(from, "$to.md")}>) ")
                 }
             }
             files.push(("$path.md", text))
         }
         let ix = vault(files)?
         let m: Move = if d.pick(3) == 0 {
-            .Folder { from: vein.path.FolderPath.parse("a")?, to: vein.path.FolderPath.parse(["c", "B/a", "a2"][d.pick(3)])? }
+            .Folder { from: hematite.path.FolderPath.parse("a")?, to: hematite.path.FolderPath.parse(["c", "B/a", "a2"][d.pick(3)])? }
         } else {
             note_move("${all[d.pick(all.len())]}.md", "${folders[d.pick(4)]}${["Fresh", "Note 3"][d.pick(2)]}.md")?
         }

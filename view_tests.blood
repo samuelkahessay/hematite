@@ -1,27 +1,27 @@
-namespace vein.view
+namespace hematite.view
 
 /// The real window over a temp vault, driven by input and drawn into a headless surface.
 priv struct Stage {
     temp: std.r#test.TempDir
-    s: vein.app.State
-    w: ui.Scene<vein.app.Msg>
+    s: hematite.app.State
+    w: ui.Scene<hematite.app.Msg>
     sh: ui.Window
 }
 
-priv fn on(mut s: vein.app.State, move msg: vein.app.Msg, move cmds: ui.Cmds<vein.app.Msg>) -> ui.Cmds<vein.app.Msg> needs { std.sys.Fs, ui.desktop.Host } {
-    vein.app.update(mut s, msg, mut cmds)
+priv fn on(mut s: hematite.app.State, move msg: hematite.app.Msg, move cmds: ui.Cmds<hematite.app.Msg>) -> ui.Cmds<hematite.app.Msg> needs { std.sys.Fs, ui.desktop.Host } {
+    hematite.app.update(mut s, msg, mut cmds)
     cmds
 }
 
 priv fn stage(files: Vec<(str, str)>) -> Stage needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("vein")?
+    let temp = std.r#test.TempDir.with_prefix("hematite")?
     errdefer temp.close_quiet()
     for file in files {
         let path = temp.join(file.0)?
         std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
         std.sys.Fs.write_atomic(path, file.1)?
     }
-    let s = vein.app.State.new()
+    let s = hematite.app.State.new()
     s.open_vault(temp.path())
     let st = Stage { temp, s, w: ui.Scene.open(4096, 1200.0, 780.0), sh: ui.Window.headless(.Dark) }
     st.w.prefer(.Instant)
@@ -43,8 +43,8 @@ priv fn Stage.typed(mut st: Stage, text: str) needs { std.sys.Fs, ui.desktop.Hos
 priv fn Stage.wait(mut st: Stage, ms: u64) needs { std.sys.Fs, ui.desktop.Host } { st.input(.Tick { now_ns: st.w.now_ns + ms * 1_000_000 }) }
 /// Tells the app that files changed, as the watcher does.
 priv fn Stage.changed(mut st: Stage) needs { std.sys.Fs, ui.desktop.Host } {
-    let cmds: ui.Cmds<vein.app.Msg> = ui.Cmds.new()
-    vein.app.update(mut st.s, .DiskChanged, mut cmds)
+    let cmds: ui.Cmds<hematite.app.Msg> = ui.Cmds.new()
+    hematite.app.update(mut st.s, .DiskChanged, mut cmds)
     st.w.invalidate()
     st.draw()
 }
@@ -167,7 +167,7 @@ test "with no vault, the window offers to open a folder" {
     provide { std.sys.Host, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "Clay.")])?
         defer st.temp.close_quiet()
-        st.s = vein.app.State.new()
+        st.s = hematite.app.State.new()
         st.w.invalidate()
         st.draw()
         ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
@@ -352,9 +352,9 @@ test "the graph opens the note that is clicked" {
         st.cmd('g')
         let _ = st.s.whole.graph.settle()
         let r = st.find("Graph of the vault: 4 notes, 0 missing, 3 links")?
-        let size = vein.graph.Size { w: r.w, h: r.h }
-        let node = st.s.whole.graph.find(vein.path.NotePath.parse("d.md")?) ?? 99
-        let at = st.s.whole.view(size).to_view(size, vein.graph.Point { x: st.s.whole.graph.x[node], y: st.s.whole.graph.y[node] })
+        let size = hematite.graph.Size { w: r.w, h: r.h }
+        let node = st.s.whole.graph.find(hematite.path.NotePath.parse("d.md")?) ?? 99
+        let at = st.s.whole.view(size).to_view(size, hematite.graph.Point { x: st.s.whole.graph.x[node], y: st.s.whole.graph.y[node] })
         st.click_at(r.x + at.x, r.y + at.y)
         assert st.open_note() == "d.md"
         assert st.s.screen == .Note
@@ -373,9 +373,9 @@ test "a graph of 600 notes draws every note and every link" {
         assert g.nodes.len() == 700
         assert g.edges.len() > 1100
         let r = st.find("Graph of the vault: 600 notes, 100 missing, ${g.edges.len()} links")?
-        let size = vein.graph.Size { w: r.w, h: r.h }
+        let size = hematite.graph.Size { w: r.w, h: r.h }
         let camera = st.s.whole.view(size)
-        let at = [camera.to_view(size, vein.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
+        let at = [camera.to_view(size, hematite.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
 
         // Both triangles of a link meet along the line between its notes.
         let tris = st.sh.core.fb.tris

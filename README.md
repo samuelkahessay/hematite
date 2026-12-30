@@ -1,18 +1,18 @@
-# vein
+# Hematite
 
-vein is a notes app for macOS. It opens a folder of Markdown files, lets you read, write and link them, and draws the links as a graph. It is written in [Blood](https://blood-lang.org).
+Hematite is a notes app for macOS. It opens a folder of Markdown files, lets you read, write and link them, and draws the links as a graph. It is written in [Blood](https://blood-lang.org).
 
-Your notes stay plain `.md` files in your own folder. The only thing vein adds is `.trash/`, where deleted items go.
+Your notes stay plain `.md` files in your own folder. The only thing Hematite adds is `.trash/`, where deleted items go.
 
 ## Build and run
 
 You need macOS and Blood 0.0.27.
 
 ```sh
-blood build vein.main -o ./vein --release
-./vein                  # reopen the last vault, or pick a folder
-./vein ~/Notes          # open a vault
-./vein notes ~/Notes    # list its notes as JSON, without a window
+blood build hematite.main -o ./hematite --release
+./hematite                  # reopen the last vault, or pick a folder
+./hematite ~/Notes          # open a vault
+./hematite notes ~/Notes    # list its notes as JSON, without a window
 ```
 
 To check a change, run `blood check`, `blood lint` and `blood test`.
@@ -20,8 +20,8 @@ To check a change, run `blood check`, `blood lint` and `blood test`.
 Two small programs help with development:
 
 ```sh
-blood build vein.shots.main -o /tmp/vein-shots && /tmp/vein-shots /tmp/shots    # the interface as PNG files, drawn off screen
-blood build vein.bench.main -o /tmp/vein-bench --release && /tmp/vein-bench     # time the graph
+blood build hematite.shots.main -o /tmp/hematite-shots && /tmp/hematite-shots /tmp/shots    # the interface as PNG files, drawn off screen
+blood build hematite.bench.main -o /tmp/hematite-bench --release && /tmp/hematite-bench     # time the graph
 ```
 
 ## Keys
@@ -52,7 +52,7 @@ To rename, move or delete, right-click an item in the sidebar, or use the "…" 
 - A link with no match is drawn in ochre. Click it to create the note. A plain name is created at the top of the vault.
 - A Markdown link never searches by name. It leads to its path or nowhere.
 
-When you rename or move a note or a folder, vein rewrites the links that led there and keeps their text, heading and style. A plain name stays plain if it still finds the note, and becomes a path if it does not. Markdown links inside a moved note are adjusted to its new place. All other links are left as they are, so a plain name can find a different note after a move. If a file can't be updated, vein names it.
+When you rename or move a note or a folder, Hematite rewrites the links that led there and keeps their text, heading and style. A plain name stays plain if it still finds the note, and becomes a path if it does not. Markdown links inside a moved note are adjusted to its new place. All other links are left as they are, so a plain name can find a different note after a move. If a file can't be updated, Hematite names it.
 
 ## For agents
 
@@ -60,19 +60,19 @@ An agent can read and edit the files itself. These commands do what needs the wh
 
 | Command | What it prints |
 |:--|:--|
-| `vein notes FOLDER` | Every note, with its title and the number of links `out` and `in` |
-| `vein links FOLDER NOTE` | The links in a note, and the links in other notes that lead to it |
-| `vein search FOLDER TEXT` | The `notes` with the text in their title, and the `lines` that hold it |
-| `vein broken FOLDER` | The links that lead nowhere |
-| `vein new FOLDER PATH` | The path of the note it created from standard input |
-| `vein move FOLDER FROM TO [--dry-run]` | Where a note or folder went, the notes whose links it `changed`, and those where it `failed` |
-| `vein trash FOLDER PATH` | Where in `.trash/` a note or folder went |
-| `vein graph FOLDER` | The number of notes, and each link as a pair of paths. `?` marks a missing note |
+| `hematite notes FOLDER` | Every note, with its title and the number of links `out` and `in` |
+| `hematite links FOLDER NOTE` | The links in a note, and the links in other notes that lead to it |
+| `hematite search FOLDER TEXT` | The `notes` with the text in their title, and the `lines` that hold it |
+| `hematite broken FOLDER` | The links that lead nowhere |
+| `hematite new FOLDER PATH` | The path of the note it created from standard input |
+| `hematite move FOLDER FROM TO [--dry-run]` | Where a note or folder went, the notes whose links it `changed`, and those where it `failed` |
+| `hematite trash FOLDER PATH` | Where in `.trash/` a note or folder went |
+| `hematite graph FOLDER` | The number of notes, and each link as a pair of paths. `?` marks a missing note |
 
 This shows what a rename would do, and writes nothing:
 
 ```console
-$ vein move ~/Notes Soil "garden/Clay soil" --dry-run
+$ hematite move ~/Notes Soil "garden/Clay soil" --dry-run
 {"from":"garden/Soil.md","to":"garden/Clay soil.md","changed":["Home.md","garden/Beds.md"],"failed":[]}
 ```
 
@@ -82,7 +82,7 @@ $ vein move ~/Notes Soil "garden/Clay soil" --dry-run
 - TEXT is plain text on one line. Case does not matter, and `é` matches however it is composed.
 - `target` is what a link says. `path` is the file it leads to, or `null` if the vault has no such file. Lines count from 1. Links from a note to itself are left out.
 - `broken` leaves out Markdown links to folders, to hidden files and to places outside the vault.
-- `move` does not write over a note that another program changed after vein read it. That note is in `failed`, and its links still have the old name. A dry run can't foresee this.
+- `move` does not write over a note that another program changed after Hematite read it. That note is in `failed`, and its links still have the old name. A dry run can't foresee this.
 - After a move, a plain name shared by several notes can find a different one of them, as [Links](#links) says.
 - Put `--` before a path that starts with a dash. Write a folder named like a command as `./search`.
 
@@ -92,14 +92,14 @@ $ vein move ~/Notes Soil "garden/Clay soil" --dry-run
 | 1 | It failed, and standard error says why. Standard output is empty, unless a `move` could not update some notes. Then the report is still there. |
 | 2 | Wrong usage. |
 
-Files that vein could not read are named on standard error. They do not change the exit code.
+Files that Hematite could not read are named on standard error. They do not change the exit code.
 
 ## How files are handled
 
-- vein saves 0.8 seconds after you stop typing, when you leave a note, and when you quit. It writes only when the text changed.
-- A save replaces the file in one step, so a crash leaves either the old text or the new. If another program wrote to the file since vein read it, the save puts that version back. This needs a disk that can swap two files, as APFS can.
+- Hematite saves 0.8 seconds after you stop typing, when you leave a note, and when you quit. It writes only when the text changed.
+- A save replaces the file in one step, so a crash leaves either the old text or the new. If another program wrote to the file since Hematite read it, the save puts that version back. This needs a disk that can swap two files, as APFS can.
 - Line endings and everything you did not edit stay as they were, and so do the file's Finder tags, permissions and creation date.
-- If a note changes on disk and you have no unsaved edits, vein loads the new text. If you have, it asks which version to keep. If you leave without choosing, your version goes into "Name (my copy).md" beside the note.
+- If a note changes on disk and you have no unsaved edits, Hematite loads the new text. If you have, it asks which version to keep. If you leave without choosing, your version goes into "Name (my copy).md" beside the note.
 - Creating, renaming and moving never replace an existing file.
 - A file that is not valid UTF-8 is never shown or written.
 - Files and folders whose names start with a dot are skipped. So are symlinked folders. A symlinked note can be read but is never written.

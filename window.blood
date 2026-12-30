@@ -1,5 +1,5 @@
 /// Runs the app in a native window and watches the vault for outside changes.
-namespace vein.window
+namespace hematite.window
 
 /// How often an idle window looks for outside changes.
 priv const LOOK_MS: u64 = 300
@@ -7,7 +7,7 @@ priv const LOOK_MS: u64 = 300
 priv const TICK_MS: i64 = 16
 
 /// Whether anything the open vault shows changed since the last look.
-priv fn changed(mut eyes: watch.Watch, vault: vein.vault.Vault) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+priv fn changed(mut eyes: watch.Watch, vault: hematite.vault.Vault) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let events: Vec<watch.Event> = []
     let missed: Vec<watch.Overflow> = []
     // Losing track of changes is a reason to look at everything again.
@@ -20,13 +20,13 @@ priv fn changed(mut eyes: watch.Watch, vault: vein.vault.Vault) -> bool needs { 
 priv fn is_hidden(path: str) -> bool { std.text.starts_with(path, ".") || std.text.contains(path, "/.") }
 
 /// macOS hides its system font's italics from apps that ask by name, so these are the nearest match.
-pub fn fonts(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>) needs { ui.WindowHost } {
-    r.font(vein.look.ITALIC, "HelveticaNeue-Italic")
-    r.font(vein.look.BOLD_ITALIC, "HelveticaNeue-BoldItalic")
+pub fn fonts(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) needs { ui.WindowHost } {
+    r.font(hematite.look.ITALIC, "HelveticaNeue-Italic")
+    r.font(hematite.look.BOLD_ITALIC, "HelveticaNeue-BoldItalic")
 }
 
-priv fn shell(s: vein.app.State, frame: Option<vein.session.Frame>, mut sh: ui.app.Shell<ui.app.Main, vein.app.Msg>) {
-    let title = if s.vault is .Some(vault) { if s.doc is .Some(doc) { "${doc.path.title()} — ${vault.name()}" } else { vault.name().to_owned() } } else { "vein" }
+priv fn shell(s: hematite.app.State, frame: Option<hematite.session.Frame>, mut sh: ui.app.Shell<ui.app.Main, hematite.app.Msg>) {
+    let title = if s.vault is .Some(vault) { if s.doc is .Some(doc) { "${doc.path.title()} — ${vault.name()}" } else { vault.name().to_owned() } } else { "Hematite" }
     // A place on a screen that is no longer there is ignored, and the window opens in the middle.
     let origin: Option<ui.app.Point> = if frame is .Some(f) { .Some(ui.app.Point { x: f.x, y: f.y }) } else { .None }
     let size = if frame is .Some(f) { ui.Size { w: f.w, h: f.h } } else { ui.Size { w: 1200.0, h: 780.0 } }
@@ -37,30 +37,30 @@ priv fn shell(s: vein.app.State, frame: Option<vein.session.Frame>, mut sh: ui.a
 }
 
 /// Applies `msg`, doing the clipboard's part here because it needs the window.
-priv fn update(mut s: vein.app.State, move msg: vein.app.Msg, mut cmds: ui.Cmds<vein.app.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+priv fn update(mut s: hematite.app.State, move msg: hematite.app.Msg, mut cmds: ui.Cmds<hematite.app.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
     match msg {
         .Copy { cut, top } => if s.doc is .Some(doc) {
             let text = doc.editor.selected()
             if text.len == 0 || !ui.engine.host_clipboard_write(host, text) || !cut { return }
-            vein.app.update(mut s, .Edit { op: .Insert { text: "" }, top }, mut cmds)
+            hematite.app.update(mut s, .Edit { op: .Insert { text: "" }, top }, mut cmds)
         }
-        .Paste { top } => if ui.engine.host_clipboard_read(host) is .Some(text) { vein.app.update(mut s, .Edit { op: .Insert { text }, top }, mut cmds) }
-        _ => vein.app.update(mut s, msg, mut cmds),
+        .Paste { top } => if ui.engine.host_clipboard_read(host) is .Some(text) { hematite.app.update(mut s, .Edit { op: .Insert { text }, top }, mut cmds) }
+        _ => hematite.app.update(mut s, msg, mut cmds),
     }
 }
 
-pub fn send(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>, mut s: vein.app.State, move msg: vein.app.Msg) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+pub fn send(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, move msg: hematite.app.Msg) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
     let host = r.window_handle(ui.app.MAIN)
     let _ = r.send(mut s, ui.app.MAIN, msg, { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) })
 }
 
 /// Handles waiting input and draws. Returns false once the app has quit. The window opens at `frame`.
-pub fn turn(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>, mut s: vein.app.State, frame: Option<vein.session.Frame> = .None) -> bool needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+pub fn turn(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, frame: Option<hematite.session.Frame> = .None) -> bool needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
     let host = r.window_handle(ui.app.MAIN)
     let going = r.next(
         mut s,
         { s, mut sh => shell(s, frame, mut sh) },
-        { _, s, mut v => vein.view.draw(s, mut v) },
+        { _, s, mut v => hematite.view.draw(s, mut v) },
         { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) },
     )
     if going && s.heading.len > 0 && arrived(mut r, s) { send(mut r, mut s, .Arrived) }
@@ -68,33 +68,33 @@ pub fn turn(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>, mut s: vein.app.Sta
 }
 
 /// Scrolling is the scene's, and the runner lends its scene out only as a whole window slot.
-priv fn arrived(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>, s: vein.app.State) -> bool {
+priv fn arrived(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, s: hematite.app.State) -> bool {
     let .Some(at) = r.find_slot(ui.app.MAIN) else { return false }
     let .Some(slot) = r.take_slot(at) else { return false }
-    let done = vein.view.arrive(mut slot.session.scene, s)
+    let done = hematite.view.arrive(mut slot.session.scene, s)
     r.restore_slot(at, slot)
     done
 }
 
 /// Where the window is now, or `.None` when it is closed.
-priv fn place(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>) -> Option<vein.session.Frame> needs { ui.WindowHost } {
+priv fn place(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) -> Option<hematite.session.Frame> needs { ui.WindowHost } {
     let .Some(info) = r.window(ui.app.MAIN) else { return .None }
     let at: Option<(f32, f32)> = .None
     let _ = r.with_window(ui.app.MAIN) { mut w => at = w.panel_origin() }
-    if at is .Some((x, y)) { .Some(vein.session.Frame { x, y, w: info.w, h: info.h }) } else { .None }
+    if at is .Some((x, y)) { .Some(hematite.session.Frame { x, y, w: info.w, h: info.h }) } else { .None }
 }
 
 /// Opens `folder`, or what was open last time, and runs until the user quits. The session is
 /// kept in the folder `memory`.
 pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
-    let last = if memory is .Some(at) { vein.session.Session.load(at) } else { vein.session.Session {} }
-    let s = vein.app.State.new()
+    let last = if memory is .Some(at) { hematite.session.Session.load(at) } else { hematite.session.Session {} }
+    let s = hematite.app.State.new()
     if folder is .Some(path) { s.open_vault(path) } else { s.resume(last) }
     let eyes = watch.Watch.open(watch.Config.new())?
     defer watch.Watch.close(move eyes)
     let watched = ""
     let frame = last.frame
-    let r = ui.app.Runner.open<ui.app.Main, vein.app.Msg>()
+    let r = ui.app.Runner.open<ui.app.Main, hematite.app.Msg>()
     defer r.close()
     fonts(mut r)
     r.set_idle_wait_ms(LOOK_MS)

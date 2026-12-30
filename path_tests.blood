@@ -1,4 +1,4 @@
-namespace vein.path
+namespace hematite.path
 
 priv fn refused(text: str) -> Option<PathRefused> {
     try {

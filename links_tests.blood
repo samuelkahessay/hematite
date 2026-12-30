@@ -1,4 +1,4 @@
-namespace vein.links
+namespace hematite.links
 
 /// `target#heading|label` for each link, with `!` before embeds.
 priv fn seen(source: str) -> str {

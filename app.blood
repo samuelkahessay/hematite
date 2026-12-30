@@ -1,5 +1,5 @@
 /// Everything the window shows, and how each message changes it. The view only reads this.
-namespace vein.app
+namespace hematite.app
 
 @derive(Copy, Eq, Show)
 pub enum Mode { Read, Edit }
@@ -22,8 +22,8 @@ pub enum Sync {
 }
 
 pub struct Doc {
-    pub path: vein.path.NotePath
-    pub editor: vein.editor.Editor
+    pub path: hematite.path.NotePath
+    pub editor: hematite.editor.Editor
     /// The file's text that the edits started from.
     pub base: str
     /// Whether every link to this note is listed, however many there are.
@@ -34,12 +34,12 @@ pub struct Doc {
 @derive(Eq, Show)
 pub enum Ask {
     /// What to do with `item`, asked beside the point the user clicked.
-    Choose { item: vein.path.Item, x: f32, y: f32 }
-    NewNote { folder: vein.path.FolderPath }
-    NewFolder { folder: vein.path.FolderPath }
-    Rename { item: vein.path.Item }
-    Move { item: vein.path.Item }
-    Delete { item: vein.path.Item }
+    Choose { item: hematite.path.Item, x: f32, y: f32 }
+    NewNote { folder: hematite.path.FolderPath }
+    NewFolder { folder: hematite.path.FolderPath }
+    Rename { item: hematite.path.Item }
+    Move { item: hematite.path.Item }
+    Delete { item: hematite.path.Item }
 }
 
 @derive(Eq, Show)
@@ -72,21 +72,21 @@ pub struct Notice {
 pub enum Which { Whole, Near }
 
 pub struct State {
-    pub vault: Option<vein.vault.Vault> = .None
+    pub vault: Option<hematite.vault.Vault> = .None
     /// The vault as it is on disk.
-    pub index: vein.index.Index
-    pub folders: Vec<vein.path.FolderPath> = []
+    pub index: hematite.index.Index
+    pub folders: Vec<hematite.path.FolderPath> = []
     priv expanded: Set<str>
-    pub rows: Vec<vein.tree.Row> = []
+    pub rows: Vec<hematite.tree.Row> = []
     pub doc: Option<Doc> = .None
     /// The open note, laid out for reading.
-    pub page: Vec<vein.page.Block> = []
+    pub page: Vec<hematite.page.Block> = []
     /// The heading a followed link asked for, until the page has scrolled to it.
     pub heading: str = ""
     pub mode: Mode = .Read
     pub screen: Screen = .Note
-    pub whole: vein.graph.Pane
-    pub near: vein.graph.Pane
+    pub whole: hematite.graph.Pane
+    pub near: hematite.graph.Pane
     pub prompt: Option<Prompt> = .None
     pub notice: Option<Notice> = .None
     /// Counts changes to the page, the tree and the links, so unchanged parts are not drawn again.
@@ -95,13 +95,13 @@ pub struct State {
 
 pub enum Msg {
     PickFolder
-    /// Something in the vault changed outside vein.
+    /// Something in the vault changed outside Hematite.
     DiskChanged
-    Follow { goes: vein.page.Goes }
-    Toggle { folder: vein.path.FolderPath }
+    Follow { goes: hematite.page.Goes }
+    Toggle { folder: hematite.path.FolderPath }
     ToggleMode
     ToggleGraph
-    Edit { op: vein.editor.Op, top: f32 }
+    Edit { op: hematite.editor.Op, top: f32 }
     Save
     /// Typing stopped at this revision of the text.
     Autosave { rev: u64 }
@@ -114,7 +114,7 @@ pub enum Msg {
     Ask { ask: Ask }
     Name { text: str }
     /// Answers the prompt. `folder` is the place picked for a move.
-    Answer { folder: Option<vein.path.FolderPath> }
+    Answer { folder: Option<hematite.path.FolderPath> }
     Cancel
     Dismiss
     /// Takes down the notice saying `text`, if it is still up.
@@ -123,7 +123,7 @@ pub enum Msg {
     Copy { cut: bool, top: f32 }
     Paste { top: f32 }
     Tick
-    Graph { which: Which, size: vein.graph.Size, act: vein.graph.Act }
+    Graph { which: Which, size: hematite.graph.Size, act: hematite.graph.Act }
     Quit
 }
 
@@ -133,12 +133,12 @@ priv const AUTOSAVE_MS: i64 = 800
 priv const NEAR_MOST: u64 = 300
 
 pub fn State.new() -> State {
-    State { index: vein.index.Index.empty(), expanded: Set.new(), whole: vein.graph.Pane.empty(), near: vein.graph.Pane.empty() }
+    State { index: hematite.index.Index.empty(), expanded: Set.new(), whole: hematite.graph.Pane.empty(), near: hematite.graph.Pane.empty() }
 }
 
 /// The file's text in the last look at the vault: `.None` when there is no file, and
 /// `.Some(.None)` when it is not UTF-8.
-priv fn State.on_disk(s: State, path: vein.path.NotePath) -> Option<Option<str>> {
+priv fn State.on_disk(s: State, path: hematite.path.NotePath) -> Option<Option<str>> {
     let .Some(id) = s.index.id_of(path) else { return .None }
     .Some(s.index.notes[id].text.clone())
 }
@@ -157,8 +157,8 @@ pub fn State.sync(s: State) -> Sync {
 pub fn State.has_edits(s: State) -> bool { s.doc is .Some(doc) && doc.editor.text() != doc.base }
 
 /// Where a new note goes: beside the open one.
-pub fn State.here(s: State) -> vein.path.FolderPath {
-    if s.doc is .Some(doc) { doc.path.folder() } else { vein.path.FolderPath.root() }
+pub fn State.here(s: State) -> hematite.path.FolderPath {
+    if s.doc is .Some(doc) { doc.path.folder() } else { hematite.path.FolderPath.root() }
 }
 
 pub fn State.is_moving(s: State) -> bool {
@@ -172,13 +172,13 @@ priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice
 
 pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     if !s.leave() { return }
-    let vault = try { vein.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
+    let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
     s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, ..State.new() }
     s.load()
 }
 
 /// Opens the vault and the note a session left open. A note that is gone is left out.
-pub fn State.resume(mut s: State, last: vein.session.Session) needs { std.sys.Fs } {
+pub fn State.resume(mut s: State, last: hematite.session.Session) needs { std.sys.Fs } {
     let .Some(folder) = last.vault else { return }
     s.open_vault(folder)
     let .Some(note) = last.note else { return }
@@ -187,8 +187,8 @@ pub fn State.resume(mut s: State, last: vein.session.Session) needs { std.sys.Fs
 }
 
 /// What `resume` needs to get back here.
-pub fn State.session(s: State, frame: Option<vein.session.Frame>) -> vein.session.Session {
-    vein.session.Session {
+pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematite.session.Session {
+    hematite.session.Session {
         vault: if s.vault is .Some(vault) { .Some(vault.root().to_owned()) } else { .None }
         note: if s.doc is .Some(doc) { .Some(doc.path.text().to_owned()) } else { .None }
         frame
@@ -198,14 +198,14 @@ pub fn State.session(s: State, frame: Option<vein.session.Frame>) -> vein.sessio
 /// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
 priv fn State.load(mut s: State) needs { std.sys.Fs } {
     let .Some(vault) = s.vault.clone() else { return }
-    let known = std.mem.replace(mut s.index, vein.index.Index.empty()).notes
+    let known = std.mem.replace(mut s.index, hematite.index.Index.empty()).notes
     let listing = vault.load(move known)
-    s.index = vein.index.Index.new(listing.notes, listing.files)
+    s.index = hematite.index.Index.new(listing.notes, listing.files)
     s.folders = listing.folders
-    if !listing.unread.is_empty() { s.say(.Bad, "vein couldn't read ${std.text.join(listing.unread, ", ")}.") }
+    if !listing.unread.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(listing.unread, ", ")}.") }
     s.settle_doc()
     s.arrange()
-    let whole = vein.graph.Graph.whole(s.index)
+    let whole = hematite.graph.Graph.whole(s.index)
     s.whole.show(whole)
     s.look_near()
     s.read_page()
@@ -220,16 +220,16 @@ priv fn State.settle_doc(mut s: State) {
     s.doc = .Some(doc)
 }
 
-priv fn State.arrange(mut s: State) { s.rows = vein.tree.rows(s.index, s.folders, s.expanded) }
+priv fn State.arrange(mut s: State) { s.rows = hematite.tree.rows(s.index, s.folders, s.expanded) }
 
 priv fn State.look_near(mut s: State) {
-    let near = if s.doc is .Some(doc) { vein.graph.Graph.around(s.whole.graph, doc.path, NEAR_MOST) } else { vein.graph.Graph.empty() }
+    let near = if s.doc is .Some(doc) { hematite.graph.Graph.around(s.whole.graph, doc.path, NEAR_MOST) } else { hematite.graph.Graph.empty() }
     s.near.show(near)
     let _ = s.near.graph.settle()
 }
 
 priv fn State.read_page(mut s: State) {
-    s.page = if s.mode is .Read && s.doc is .Some(doc) { vein.page.parse(doc.editor.text().to_owned(), s.index, doc.path) } else { [] }
+    s.page = if s.mode is .Read && s.doc is .Some(doc) { hematite.page.parse(doc.editor.text().to_owned(), s.index, doc.path) } else { [] }
     s.rev += 1
 }
 
@@ -247,7 +247,7 @@ priv fn State.save(mut s: State) needs { std.sys.Fs } {
         doc.base = text.clone()
         s.doc = .Some(doc)
         s.index.set_text(id, text, .Some(seen))
-        let whole = vein.graph.Graph.whole(s.index)
+        let whole = hematite.graph.Graph.whole(s.index)
         s.whole.show(whole)
         s.look_near()
         s.rev += 1
@@ -287,41 +287,41 @@ priv fn State.save_copy(mut s: State, own: bool) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn write_beside(vault: vein.vault.Vault, path: vein.path.NotePath, text: str, own: bool) -> vein.path.NotePath needs { std.sys.Fs } fails { vein.vault.Trouble } {
+priv fn write_beside(vault: hematite.vault.Vault, path: hematite.path.NotePath, text: str, own: bool) -> hematite.path.NotePath needs { std.sys.Fs } fails { hematite.vault.Trouble } {
     let copy: u64 = if own { 0 } else { 1 }
     loop {
         let name = match copy { 0 => path.title().to_owned(), 1 => "${path.title()} (my copy)", _ => "${path.title()} (my copy $copy)" }
         copy += 1
         let free = try { path.folder().note(name)? } catch { why => fail .Failed { path: name, why: why.message() } }
-        try { vault.create_note(free, text)? } catch { vein.vault.Trouble.Taken { .. } => continue, _ => ? }
+        try { vault.create_note(free, text)? } catch { hematite.vault.Trouble.Taken { .. } => continue, _ => ? }
         return free
     }
 }
 
 /// Opens a note the index knows.
-priv fn State.go(mut s: State, path: vein.path.NotePath, heading: str) needs { std.sys.Fs } {
+priv fn State.go(mut s: State, path: hematite.path.NotePath, heading: str) needs { std.sys.Fs } {
     s.screen = .Note
     s.heading = heading.clone()
     if s.doc is .Some(doc) && doc.path == path { return s.read_page() }
     if !s.leave() { return }
     if s.on_disk(path) is .Some(text) {
         let source = text ?? ""
-        s.doc = .Some(Doc { path: path.clone(), editor: vein.editor.Editor.new(source.clone()), base: source })
+        s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
         s.expand_to(path.folder())
     }
     // Leaving may have written a file, and the new note may have changed since the last look.
-    s.near = vein.graph.Pane.empty()
+    s.near = hematite.graph.Pane.empty()
     s.load()
 }
 
-priv fn State.expand_to(mut s: State, folder: vein.path.FolderPath) {
+priv fn State.expand_to(mut s: State, folder: hematite.path.FolderPath) {
     if folder.is_root() { return }
     let _ = s.expanded.insert(folder.text().to_owned())
     s.expand_to(folder.parent())
 }
 
 /// Creates a note and opens it for writing.
-priv fn State.create(mut s: State, path: vein.path.NotePath) needs { std.sys.Fs } fails { vein.vault.Trouble } {
+priv fn State.create(mut s: State, path: hematite.path.NotePath) needs { std.sys.Fs } fails { hematite.vault.Trouble } {
     let .Some(vault) = s.vault.clone() else { return }
     vault.create_note(path, "")?
     s.load()
@@ -329,7 +329,7 @@ priv fn State.create(mut s: State, path: vein.path.NotePath) needs { std.sys.Fs 
     s.go(path, "")
 }
 
-priv fn State.follow(mut s: State, goes: vein.page.Goes, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+priv fn State.follow(mut s: State, goes: hematite.page.Goes, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
     match goes {
         .Nowhere => {}
         .Note { path, heading } => s.go(path, heading),
@@ -337,7 +337,7 @@ priv fn State.follow(mut s: State, goes: vein.page.Goes, mut cmds: ui.Cmds<Msg>)
             try { s.create(path)? } catch { why => return s.say(.Bad, why.message()) }
             cmds.focus(editor_id())
         }
-        .Missing { path: .None } => s.say(.Bad, "No note can have that name, so vein can't create it."),
+        .Missing { path: .None } => s.say(.Bad, "No note can have that name, so Hematite can't create it."),
         .Web { url } => try { ui.desktop.open_url(url)? } catch { why => {
             let _ = why
             s.say(.Bad, "The browser didn't open “$url”.")
@@ -346,7 +346,7 @@ priv fn State.follow(mut s: State, goes: vein.page.Goes, mut cmds: ui.Cmds<Msg>)
 }
 
 /// Renames or moves an item and rewrites the links that led to it.
-priv fn State.relocate(mut s: State, m: vein.index.Move) needs { std.sys.Fs } fails { Refused } {
+priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
@@ -361,12 +361,12 @@ priv fn State.relocate(mut s: State, m: vein.index.Move) needs { std.sys.Fs } fa
     s.expanded = open
     s.load()
     let updated = moved.changed.len()
-    if !moved.failed.is_empty() { s.say(.Bad, "vein couldn't update the links in ${std.text.join(moved.failed, ", ")}.") }
+    if !moved.failed.is_empty() { s.say(.Bad, "Hematite couldn't update the links in ${std.text.join(moved.failed, ", ")}.") }
     else if updated > 0 { s.say(.Info, "Updated links in $updated ${if updated == 1 { "note" } else { "notes" }}.") }
 }
 
 /// Does what the prompt asked with the name typed or the folder picked.
-priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<vein.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { Refused } {
+priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     let name = std.text.trim(prompt.name).clone()
     match prompt.ask {
@@ -399,7 +399,7 @@ priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<vein.path.Fold
 }
 
 /// `item` under a new name in `folder`.
-priv fn placed(item: vein.path.Item, folder: vein.path.FolderPath, name: str) -> vein.index.Move fails { vein.path.PathRefused } {
+priv fn placed(item: hematite.path.Item, folder: hematite.path.FolderPath, name: str) -> hematite.index.Move fails { hematite.path.PathRefused } {
     match item {
         .Note { path } => .Note { from: path.clone(), to: folder.note(name)? },
         .Folder { path } => .Folder { from: path.clone(), to: folder.child(name)? },

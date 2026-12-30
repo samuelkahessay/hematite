@@ -1,9 +1,9 @@
 /// The sidebar's rows. Pure.
-namespace vein.tree
+namespace hematite.tree
 
 @derive(Eq, Show)
 pub struct Row {
-    pub item: vein.path.Item
+    pub item: hematite.path.Item
     pub depth: u64
     /// Whether a folder shows what is inside it.
     pub open: bool = false
@@ -13,19 +13,19 @@ priv struct Entry {
     home: str
     note: bool
     key: str
-    item: vein.path.Item
+    item: hematite.path.Item
 }
 
-priv fn Entry.new(home: vein.path.FolderPath, name: view str, note: bool, move item: vein.path.Item) -> Entry {
-    Entry { home: home.text().to_owned(), note, key: vein.path.sort_key(name), item }
+priv fn Entry.new(home: hematite.path.FolderPath, name: view str, note: bool, move item: hematite.path.Item) -> Entry {
+    Entry { home: home.text().to_owned(), note, key: hematite.path.sort_key(name), item }
 }
 
 /// Every row in sight, folders first and then notes, each in natural order.
 /// `open` holds the paths of expanded folders.
-pub fn rows(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>, open: Set<str>) -> Vec<Row> {
+pub fn rows(ix: hematite.index.Index, folders: Vec<hematite.path.FolderPath>, open: Set<str>) -> Vec<Row> {
     let entries = [Entry.new(folder.parent(), folder.name(), false, .Folder { path: folder.clone() }) for folder in folders if !folder.is_root()]
     for note in ix.notes { entries.push(Entry.new(note.path.folder(), note.path.title(), true, .Note { path: note.path.clone() })) }
-    entries.sort_by { a, b => a.home.cmp(b.home).then(a.note.cmp(b.note)).then(vein.path.natural_cmp(a.key, b.key)).then(a.item.text().cmp(b.item.text())) }
+    entries.sort_by { a, b => a.home.cmp(b.home).then(a.note.cmp(b.note)).then(hematite.path.natural_cmp(a.key, b.key)).then(a.item.text().cmp(b.item.text())) }
     let starts: Map<str, u64> = Map.new()
     for i in 0..entries.len() { let _ = starts.ensure_str(entries[i].home, i) }
     let out: Vec<Row> = []

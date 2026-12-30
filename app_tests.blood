@@ -1,4 +1,4 @@
-namespace vein.app
+namespace hematite.app
 
 /// A temp vault holding `files`, given as path and text, opened in a fresh app.
 priv struct Bench {
@@ -7,7 +7,7 @@ priv struct Bench {
 }
 
 priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("vein")?
+    let temp = std.r#test.TempDir.with_prefix("hematite")?
     errdefer temp.close_quiet()
     for file in files {
         let path = temp.join(file.0)?
@@ -28,8 +28,8 @@ priv fn Bench.send(mut b: Bench, move msg: Msg) needs { std.sys.Fs, ui.desktop.H
     update(mut b.s, msg, mut cmds)
 }
 
-priv fn Bench.open(mut b: Bench, path: str) needs { std.sys.Fs, ui.desktop.Host } fails { vein.path.PathRefused } {
-    b.send(.Follow { goes: .Note { path: vein.path.NotePath.parse(path)?, heading: "" } })
+priv fn Bench.open(mut b: Bench, path: str) needs { std.sys.Fs, ui.desktop.Host } fails { hematite.path.PathRefused } {
+    b.send(.Follow { goes: .Note { path: hematite.path.NotePath.parse(path)?, heading: "" } })
 }
 
 /// Types `text` at the start of the open note.
@@ -42,8 +42,8 @@ priv fn Bench.text(b: Bench) -> str { if b.s.doc is .Some(doc) { doc.editor.text
 priv fn Bench.path(b: Bench) -> str { if b.s.doc is .Some(doc) { doc.path.text().to_owned() } else { "(no note)" } }
 priv fn Bench.notice(b: Bench) -> str { if b.s.notice is .Some(n) { n.text.clone() } else { "" } }
 
-priv fn note_item(path: str) -> vein.path.Item fails { vein.path.PathRefused } { .Note { path: vein.path.NotePath.parse(path)? } }
-priv fn folder_item(path: str) -> vein.path.Item fails { vein.path.PathRefused } { .Folder { path: vein.path.FolderPath.parse(path)? } }
+priv fn note_item(path: str) -> hematite.path.Item fails { hematite.path.PathRefused } { .Note { path: hematite.path.NotePath.parse(path)? } }
+priv fn folder_item(path: str) -> hematite.path.Item fails { hematite.path.PathRefused } { .Folder { path: hematite.path.FolderPath.parse(path)? } }
 
 test "typing is saved once it stops, and a stale timer does nothing" {
     provide { std.sys.Host, ui.desktop.Host.Memory } {
@@ -197,7 +197,7 @@ test "quitting waits when a note can't be saved, and goes ahead when asked again
     provide { std.sys.Host, ui.desktop.Host.Memory } {
         let b = bench([(".elsewhere/real.md", "a")])?
         defer b.temp.close_quiet()
-        // vein reads a note through a link but never writes through one.
+        // Hematite reads a note through a link but never writes through one.
         std.sys.Fs.symlink(b.temp.join(".elsewhere/real.md")?, b.temp.join("a.md")?)?
         b.send(.DiskChanged)
         b.open("a.md")?
@@ -254,11 +254,11 @@ test "moving a folder rewrites links into it and out of it, and says which notes
         defer b.temp.close_quiet()
         std.sys.Fs.symlink(b.temp.join(".elsewhere/l.md")?, b.temp.join("linked.md")?)?
         b.send(.Ask { ask: .Move { item: folder_item("box")? } })
-        b.send(.Answer { folder: .Some(vein.path.FolderPath.parse("shelf")?) })
+        b.send(.Answer { folder: .Some(hematite.path.FolderPath.parse("shelf")?) })
         assert b.disk("shelf/box/in.md")? == "[up](../../top.md)"
         assert b.disk("top.md")? == "[[shelf/box/in]]"
         assert b.disk("linked.md")? == "[[box/in]]"
-        assert b.notice() == "vein couldn't update the links in linked.md."
+        assert b.notice() == "Hematite couldn't update the links in linked.md."
     }
 }
 
@@ -312,12 +312,12 @@ test "a session reopens the note it left, and copes when it is gone" {
         assert b.notice() == ""
 
         b.s = State.new()
-        b.s.resume(vein.session.Session { vault: .Some(b.temp.join("nowhere")?), note: .Some("a.md") })
+        b.s.resume(hematite.session.Session { vault: .Some(b.temp.join("nowhere")?), note: .Some("a.md") })
         assert b.s.vault is .None
         assert b.notice() != ""
 
         b.s = State.new()
-        b.s.resume(vein.session.Session {})
+        b.s.resume(hematite.session.Session {})
         assert b.s.vault is .None
         assert b.notice() == ""
     }

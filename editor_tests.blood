@@ -1,4 +1,4 @@
-namespace vein.editor
+namespace hematite.editor
 
 priv fn typed(text: str, ops: Vec<Op>) -> Editor {
     let e = Editor.new(text.clone())

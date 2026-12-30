@@ -1,8 +1,8 @@
-namespace vein.graph
+namespace hematite.graph
 
-priv fn index_of(files: Vec<(str, str)>) -> vein.index.Index fails { vein.path.PathRefused } {
-    let notes = [vein.index.Note.new(vein.path.NotePath.parse(file.0)?, .Some(file.1.clone())) for file in files]
-    vein.index.Index.new(notes, [])
+priv fn index_of(files: Vec<(str, str)>) -> hematite.index.Index fails { hematite.path.PathRefused } {
+    let notes = [hematite.index.Note.new(hematite.path.NotePath.parse(file.0)?, .Some(file.1.clone())) for file in files]
+    hematite.index.Index.new(notes, [])
 }
 
 test "nodes are notes plus each missing note once, sized by their links" {
@@ -16,8 +16,8 @@ test "nodes are notes plus each missing note once, sized by their links" {
 }
 
 test "the layout is the same every time and comes to rest" {
-    let a = Graph.whole(vein.bench.sample(120)?)
-    let b = Graph.whole(vein.bench.sample(120)?)
+    let a = Graph.whole(hematite.bench.sample(120)?)
+    let b = Graph.whole(hematite.bench.sample(120)?)
     let steps = a.settle()
     assert steps > 50 && steps < 600
     assert !a.is_moving()
@@ -30,7 +30,7 @@ test "the layout is the same every time and comes to rest" {
 }
 
 test "linked notes end up closer than unlinked ones, and none overlap" {
-    let g = Graph.whole(vein.bench.sample(120)?)
+    let g = Graph.whole(hematite.bench.sample(120)?)
     let _ = g.settle()
     let linked: f32 = 0.0
     for e in g.edges { linked += distance(g, e.a, e.b) / g.edges.len().to_f32() }
@@ -68,15 +68,15 @@ test "a held node follows the pointer and its neighbours come along" {
 
 test "the local graph is the note, its neighbours, and the links among them" {
     let whole = Graph.whole(index_of([("a.md", "[[b]] [[c]]"), ("b.md", "[[c]] [[far]]"), ("c.md", ""), ("far.md", "[[gone]]")])?)
-    let g = Graph.around(whole, vein.path.NotePath.parse("a.md")?, 9)
+    let g = Graph.around(whole, hematite.path.NotePath.parse("a.md")?, 9)
     assert [n.title.clone() for n in g.nodes] == ["a", "b", "c"]
     assert g.edges.len() == 3
-    assert Graph.around(whole, vein.path.NotePath.parse("nope.md")?, 9).nodes.is_empty()
+    assert Graph.around(whole, hematite.path.NotePath.parse("nope.md")?, 9).nodes.is_empty()
 }
 
 test "a crowded local graph keeps the best-linked neighbours" {
     let whole = Graph.whole(index_of([("a.md", ""), ("b.md", "[[hub]]"), ("c.md", "[[hub]] [[a]]"), ("hub.md", ""), ("z.md", "[[hub]] [[a]]")])?)
-    let g = Graph.around(whole, vein.path.NotePath.parse("hub.md")?, 2)
+    let g = Graph.around(whole, hematite.path.NotePath.parse("hub.md")?, 2)
     assert [n.title.clone() for n in g.nodes] == ["c", "hub", "z"]
     assert g.edges.len() == 2
     assert g.nodes[1].degree == 3
@@ -106,7 +106,7 @@ test "zooming keeps the point under the cursor" {
 }
 
 test "fit shows every node and hit finds the one under the pointer" {
-    let g = Graph.whole(vein.bench.sample(600)?)
+    let g = Graph.whole(hematite.bench.sample(600)?)
     let _ = g.settle()
     let size = Size { w: 900.0, h: 700.0 }
     let c = Camera.fit(g, size)
@@ -122,7 +122,7 @@ test "fit shows every node and hit finds the one under the pointer" {
 priv fn place(p: Pane, size: Size) -> Point { p.view(size).to_view(size, Point { x: p.graph.x[0], y: p.graph.y[0] }) }
 
 test "a click opens a node, a drag moves it, and dragging the background pans" {
-    let ix = vein.index.Index.new([vein.index.Note.new(vein.path.NotePath.parse("a.md")?, .Some("[[b]]")), vein.index.Note.new(vein.path.NotePath.parse("b.md")?, .Some(""))], [])
+    let ix = hematite.index.Index.new([hematite.index.Note.new(hematite.path.NotePath.parse("a.md")?, .Some("[[b]]")), hematite.index.Note.new(hematite.path.NotePath.parse("b.md")?, .Some(""))], [])
     let size = Size { w: 400.0, h: 300.0 }
     let pane = Pane.empty()
     pane.show(Graph.whole(ix))
