@@ -1,0 +1,356 @@
+namespace vein.view
+
+/// The real window over a temp vault, driven by input and drawn into a headless surface.
+priv struct Stage {
+    temp: std.r#test.TempDir
+    s: vein.app.State
+    w: ui.Scene<vein.app.Msg>
+    sh: ui.Window
+}
+
+priv fn on(mut s: vein.app.State, move msg: vein.app.Msg, move cmds: ui.Cmds<vein.app.Msg>) -> ui.Cmds<vein.app.Msg> needs { std.sys.Fs, ui.desktop.Host } {
+    vein.app.update(mut s, msg, mut cmds)
+    cmds
+}
+
+priv fn stage(files: Vec<(str, str)>) -> Stage needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("vein")?
+    errdefer temp.close_quiet()
+    for file in files {
+        let path = temp.join(file.0)?
+        std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
+        std.sys.write_text(path, file.1)?
+    }
+    let s = vein.app.State.new()
+    s.open_vault(temp.path())
+    let st = Stage { temp, s, w: ui.Scene.open(4096, 1200.0, 780.0), sh: ui.Window.headless(.Dark) }
+    st.w.prefer(.Instant)
+    st.draw()
+    st
+}
+
+priv fn Stage.draw(mut st: Stage) { let _ = st.w.step_with(st.s, mut st.sh, ui.OutlineText {}, draw) }
+
+priv fn Stage.input(mut st: Stage, move ev: ui.Input) needs { std.sys.Fs, ui.desktop.Host } {
+    st.w.input_with(mut st.s, ev, draw, on)
+    st.draw()
+}
+
+priv fn Stage.key(mut st: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs, ui.desktop.Host } { st.input(.Key { key, mods }) }
+priv fn Stage.cmd(mut st: Stage, ch: u32) needs { std.sys.Fs, ui.desktop.Host } { st.key(.Char { ch }, ui.Mods { cmd: true }) }
+priv fn Stage.typed(mut st: Stage, text: str) needs { std.sys.Fs, ui.desktop.Host } { st.input(.Commit { text: text.clone() }) }
+/// Lets `ms` go by, so timers that are due fire.
+priv fn Stage.wait(mut st: Stage, ms: u64) needs { std.sys.Fs, ui.desktop.Host } { st.input(.Tick { now_ns: st.w.now_ns + ms * 1_000_000 }) }
+/// Tells the app that files changed, as the watcher does.
+priv fn Stage.changed(mut st: Stage) needs { std.sys.Fs, ui.desktop.Host } {
+    let cmds: ui.Cmds<vein.app.Msg> = ui.Cmds.new()
+    vein.app.update(mut st.s, .DiskChanged, mut cmds)
+    st.w.invalidate()
+    st.draw()
+}
+
+priv fn Stage.put(st: Stage, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(st.temp.join(path)?, text)? }
+priv fn Stage.disk(st: Stage, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let full = st.temp.join(path)?
+    if std.sys.Fs.exists(full)? { std.sys.Fs.read_text(full)? } else { "(no file)" }
+}
+
+priv fn Stage.bytes(st: Stage, at: u32, len: u32) -> str { std.text.from_utf8_lossy(st.w.slab.v.decl.bytes[at.to_u64()..at.to_u64() + len.to_u64()]) }
+
+/// The name of the node at `i`: what a screen reader says, or else its text.
+priv fn Stage.name(st: Stage, i: u64) -> str {
+    let d = st.w.slab.v.decl
+    for mark in d.marks { if mark.node.to_u64() == i && mark.extra == ui.engine.MARK_LABEL { return st.bytes(mark.value_at, mark.value_len) } }
+    st.bytes(d.text_at[i], d.text_len[i])
+}
+
+/// Nothing on screen has this name.
+priv struct Unseen { name: str }
+
+/// The last thing on screen called `name`, which is the one in front.
+priv fn Stage.find(st: Stage, name: str) -> ui.Rect fails { Unseen } {
+    let d = st.w.slab.v.decl
+    let found = Option<ui.Rect>.None
+    for i in 0..d.len() { if st.name(i) == name && st.w.rect_of(d.id[i]) is .Some(rect) { found = .Some(rect) } }
+    match found { .Some(rect) => rect, .None => fail Unseen { name: name.clone() } }
+}
+
+priv fn Stage.shows(st: Stage, text: str) -> bool { std.text.contains(std.text.from_utf8_lossy(st.w.slab.v.decl.bytes[0..st.w.slab.v.decl.bytes.len()]), text) }
+
+priv fn Stage.click(mut st: Stage, name: str) needs { std.sys.Fs, ui.desktop.Host } fails { Unseen } {
+    let r = st.find(name)?
+    st.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn Stage.click_at(mut st: Stage, x: f32, y: f32) needs { std.sys.Fs, ui.desktop.Host } {
+    st.input(.Move { x, y })
+    st.input(.Down { x, y })
+    st.input(.Up { x, y })
+}
+
+priv fn Stage.right_click(mut st: Stage, name: str) needs { std.sys.Fs, ui.desktop.Host } fails { Unseen } {
+    let r = st.find(name)?
+    let (a, b) = (((r.x + 20.0) * 16.0).to_i32(), ((r.y + 10.0) * 16.0).to_i32())
+    for (kind, mods) in [(ui.engine.EV_MOVE, 0u32), (ui.engine.EV_DOWN, 1u32 << ui.engine.BUTTON_SHIFT), (ui.engine.EV_UP, 1u32 << ui.engine.BUTTON_SHIFT)] {
+        let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind, mods, a, b, t_ns: st.w.now_ns + 1 }, mut st.w, mut st.s, draw, on)
+        st.draw()
+    }
+}
+
+priv fn Stage.open_note(st: Stage) -> str { if st.s.doc is .Some(doc) { doc.path.text().to_owned() } else { "" } }
+
+test "clicking the tree and links moves between notes" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "# Soil\n\nFeed it with [[Compost]].\n"), ("Beds/Compost.md", "Turned monthly.\n")])?
+        defer st.temp.close_quiet()
+        assert !st.shows("Turned monthly")
+        st.click("Folder Beds")?
+        st.click("Compost")?
+        assert st.open_note() == "Beds/Compost.md"
+        assert st.shows("Turned monthly.")
+        assert st.shows("Linked from 1 note")
+        st.click("Feed it with [[Compost]].")?
+        assert st.open_note() == "Soil.md"
+        st.click("Compost")?
+        assert st.open_note() == "Beds/Compost.md"
+    }
+}
+
+test "with no vault, the window offers to open a folder" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "Clay.")])?
+        defer st.temp.close_quiet()
+        st.s = vein.app.State.new()
+        st.w.invalidate()
+        st.draw()
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
+        st.click("Open folder")?
+        assert st.s.vault is .None
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([st.temp.path().clone()]))
+        st.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true })
+        st.click("Soil")?
+        assert st.shows("Clay.")
+    }
+}
+
+test "a missing link creates its note, ready for writing, and typing reaches the file" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Plans/Year.md", "See [[Spring]].")])?
+        defer st.temp.close_quiet()
+        st.click("Folder Plans")?
+        st.click("Year")?
+        st.click("Spring")?
+        assert st.open_note() == "Spring.md"
+        assert st.disk("Spring.md")? == ""
+        st.typed("Sow beans")
+        st.key(.Enter)
+        st.typed("Dig")
+        st.key(.Left, ui.Mods { opt: true })
+        st.typed("Then ")
+        assert st.disk("Spring.md")? == ""
+        st.wait(1000)
+        assert st.disk("Spring.md")? == "Sow beans\nThen Dig"
+    }
+}
+
+test "the editor follows the keyboard and the pointer" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("a.md", "one two\nthree\n")])?
+        defer st.temp.close_quiet()
+        st.click("a")?
+        st.cmd('e')
+        st.key(.Right, ui.Mods { opt: true, shift: true })
+        st.typed("ONE")
+        st.key(.Down)
+        st.key(.End)
+        st.key(.Backspace)
+        st.key(.Backspace, ui.Mods { opt: true })
+        st.typed("四")
+        st.cmd('s')
+        assert st.disk("a.md")? == "ONE two\n四\n"
+        st.cmd('z')
+        st.cmd('z')
+        st.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        st.typed("all")
+        st.cmd('s')
+        assert st.disk("a.md")? == "all"
+        // A click below the text goes to its end, and one at its left edge to its start.
+        let r = st.find("Note text")?
+        st.click_at(r.x + r.w / 2.0, r.y + r.h - 20.0)
+        st.typed(".")
+        st.click_at(r.x + 4.0, r.y + 40.0)
+        st.typed("=")
+        st.cmd('s')
+        assert st.disk("a.md")? == "=all."
+        st.cmd('e')
+        assert st.shows("=all.") && st.s.mode == .Read
+    }
+}
+
+test "the keyboard makes notes, and refuses a name that is taken" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "Clay.")])?
+        defer st.temp.close_quiet()
+        st.cmd('n')
+        st.typed("soil")
+        st.key(.Enter)
+        assert st.shows("already")
+        assert st.disk("Soil.md")? == "Clay."
+        st.key(.Escape)
+        assert !st.shows("already")
+        st.cmd('n')
+        st.typed("Water")
+        st.key(.Enter)
+        assert st.open_note() == "Water.md"
+        st.typed("Butts first")
+        st.cmd('s')
+        assert st.disk("Water.md")? == "Butts first"
+    }
+}
+
+test "the actions menu renames, moves and deletes" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "Clay."), ("Log.md", "[[Soil]]"), ("Beds/North.md", "")])?
+        defer st.temp.close_quiet()
+        st.click("Soil")?
+        st.click("Note actions")?
+        st.click("Rename")?
+        st.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        st.typed("Earth")
+        st.click("Rename")?
+        assert st.disk("Earth.md")? == "Clay."
+        assert st.disk("Log.md")? == "[[Earth]]"
+        st.click("Note actions")?
+        st.click("Move to…")?
+        st.click("Beds")?
+        assert st.open_note() == "Beds/Earth.md"
+        assert st.disk("Log.md")? == "[[Earth]]"
+        st.click("Note actions")?
+        st.click("Delete")?
+        st.click("Move to trash")?
+        assert st.disk(".trash/Earth.md")? == "Clay."
+        assert st.disk("Beds/Earth.md")? == "(no file)"
+        assert st.open_note() == ""
+    }
+}
+
+test "a right click in the tree offers what can be done there" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Beds/North.md", "[[Wall]]"), ("Beds/Wall.md", ""), ("Log.md", "[[Beds/Wall]]")])?
+        defer st.temp.close_quiet()
+        st.right_click("Folder Beds")?
+        st.click("Rename")?
+        st.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        st.typed("Plots")
+        st.key(.Enter)
+        assert st.disk("Plots/Wall.md")? == ""
+        assert st.disk("Plots/North.md")? == "[[Wall]]"
+        assert st.disk("Log.md")? == "[[Plots/Wall]]"
+        st.right_click("Folder Plots")?
+        st.click("New note here")?
+        st.typed("South")
+        st.key(.Enter)
+        assert st.disk("Plots/South.md")? == ""
+        // A click elsewhere closes the menu and does nothing else.
+        st.right_click("Log")?
+        assert st.shows("Move to…")
+        st.click_at(700.0, 700.0)
+        assert !st.shows("Move to…")
+        assert st.open_note() == "Plots/South.md"
+    }
+}
+
+test "a conflict keeps both versions until one is picked" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        for (button, want, shown) in [("Keep mine", "mine: old", "mine: old"), ("Use disk", "theirs", "theirs")] {
+            let st = stage([("a.md", "old")])?
+            defer st.temp.close_quiet()
+            st.click("a")?
+            st.cmd('e')
+            st.typed("mine: ")
+            st.put("a.md", "theirs")?
+            st.changed()
+            assert st.shows("changed on disk")
+            st.wait(1000)
+            st.cmd('s')
+            assert st.disk("a.md")? == "theirs"
+            assert st.shows("mine: old")
+            st.click(button)?
+            assert st.disk("a.md")? == want
+            assert !st.shows("changed on disk")
+            st.cmd('e')
+            assert st.shows(shown)
+        }
+    }
+}
+
+test "web links open in the browser, and nothing else does" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("a.md", "[site](https://example.com/x) and [file](file:///etc/hosts) and [script](javascript:alert)")])?
+        defer st.temp.close_quiet()
+        st.click("a")?
+        st.click("site")?
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com/x"]
+        let body = st.find("site")?
+        for x in [body.x + 60.0, body.x + 90.0, body.x + 120.0, body.x + 160.0, body.x + 200.0] { st.click_at(x, body.y + 8.0) }
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com/x"]
+        assert st.open_note() == "a.md"
+    }
+}
+
+test "the graph opens the note that is clicked" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("a.md", "[[b]] [[c]]"), ("b.md", ""), ("c.md", ""), ("d.md", "[[c]]")])?
+        defer st.temp.close_quiet()
+        st.cmd('g')
+        let _ = st.s.whole.graph.settle()
+        let r = st.find("Graph of the vault, 4 notes and 3 links")?
+        let size = vein.graph.Size { w: r.w, h: r.h }
+        let node = st.s.whole.graph.find(vein.path.NotePath.parse("d.md")?) ?? 99
+        let at = st.s.whole.view(size).to_view(size, vein.graph.Point { x: st.s.whole.graph.x[node], y: st.s.whole.graph.y[node] })
+        st.click_at(r.x + at.x, r.y + at.y)
+        assert st.open_note() == "d.md"
+        assert st.s.screen == .Note
+    }
+}
+
+test "a graph of 600 notes draws every note and every link" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Note $i.md", "[[Note ${i / 3}]] [[Note ${i * 7 % 600}]]${if i % 6 == 0 { " [[Lost $i]]" } else { "" }}") for i in 0..600])?
+        defer st.temp.close_quiet()
+        st.cmd('g')
+        let _ = st.s.whole.graph.settle()
+        st.w.invalidate()
+        st.draw()
+        let g = st.s.whole.graph
+        assert g.nodes.len() == 700
+        assert g.edges.len() > 1100
+        let r = st.find("Graph of the vault, ${g.nodes.len()} notes and ${g.edges.len()} links")?
+        let size = vein.graph.Size { w: r.w, h: r.h }
+        let camera = st.s.whole.view(size)
+        let at = [camera.to_view(size, vein.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
+
+        // Both triangles of a link meet along the line between its notes.
+        let tris = st.sh.core.fb.tris
+        assert tris.len() == g.edges.len() * 2
+        for e in 0..g.edges.len() {
+            let (a, b) = (at[g.edges[e].a], at[g.edges[e].b])
+            let (one, two) = (tris[e * 2], tris[e * 2 + 1])
+            let mid_x = (one.a.lane(0) + one.b.lane(0) + two.b.lane(0) + two.c.lane(0)) / 4.0 - r.x
+            let mid_y = (one.a.lane(1) + one.b.lane(1) + two.b.lane(1) + two.c.lane(1)) / 4.0 - r.y
+            assert std.f32.abs(mid_x - (a.x + b.x) / 2.0) < 0.1 && std.f32.abs(mid_y - (a.y + b.y) / 2.0) < 0.1
+        }
+
+        // Every note has a dot of its size at its place.
+        let lost: u64 = 0
+        for i in 0..g.nodes.len() {
+            let dot = camera.dot(g.nodes[i].degree)
+            let drawn = false
+            for q in st.sh.core.fb.quads {
+                if std.f32.abs(q.rect.lane(0) + dot - r.x - at[i].x) < 0.1 && std.f32.abs(q.rect.lane(1) + dot - r.y - at[i].y) < 0.1 && std.f32.abs(q.rect.lane(2) - 2.0 * dot) < 0.1 { drawn = true }
+            }
+            if !drawn { lost += 1 }
+        }
+        assert lost == 0
+    }
+}
