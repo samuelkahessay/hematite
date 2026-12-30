@@ -48,6 +48,31 @@ test "linked notes end up closer than unlinked ones, and none overlap" {
     assert closest > 4.0
 }
 
+test "a large graph settles deterministically with linked notes closer than unlinked ones" {
+    let a = Graph.whole(hematite.bench.sample(300)?)
+    let b = Graph.whole(hematite.bench.sample(300)?)
+    let steps = a.settle()
+    assert steps > 50 && steps < 600
+    assert b.settle() == steps
+    assert a.x == b.x && a.y == b.y
+    let linked: f32 = 0.0
+    for e in a.edges { linked += distance(a, e.a, e.b) / a.edges.len().to_f32() }
+    let all: f32 = 0.0
+    let closest: f32 = 1.0e9
+    let pairs: f32 = 0.0
+    for i in 0..a.nodes.len() {
+        assert std.f32.is_finite(a.x[i]) && std.f32.is_finite(a.y[i])
+        for j in 0..i {
+            let d = distance(a, i, j)
+            all += d
+            pairs += 1.0
+            closest = std.f32.min(closest, d)
+        }
+    }
+    assert linked * 2.0 < all / pairs
+    assert closest > 4.0
+}
+
 priv fn distance(g: Graph, a: u64, b: u64) -> f32 {
     let (dx, dy) = (g.x[a] - g.x[b], g.y[a] - g.y[b])
     std.f32.sqrt(dx * dx + dy * dy)
