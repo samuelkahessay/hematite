@@ -94,7 +94,7 @@ test "edges are unique, sorted, and leave out self links and other files" {
 
 test "backlinks carry the line they sit on" {
     let ix = vault([("a.md", ""), ("b.md", "# B\n\n> - see [[a]] here\nand [[a]] too\n"), ("c.md", "[[c]]")])?
-    let lines = [context(ix.notes[at.note].text ?? "", ix.notes[at.note].links[at.link].span) for at in ix.incoming[0]]
+    let lines = [ix.notes[at.note].around(at.link) for at in ix.incoming[0]]
     assert lines == ["- see [[a]] here", "and [[a]] too"]
     assert ix.incoming[2].is_empty()
 }
@@ -112,7 +112,7 @@ priv fn after(ix: Index, m: Move) -> Vec<(str, str)> {
     let plan = ix.plan(m)
     let out: Vec<(str, str)> = []
     for id in 0..ix.notes.len() {
-        let text = (ix.notes[id].text ?? "").clone()
+        let text = (ix.notes[id].text() ?? "").to_owned()
         for edit in plan.edits { if edit.note == id { text = edit.text.clone() } }
         out.push((m.apply_note(ix.notes[id].path).text().to_owned(), text))
     }

@@ -36,8 +36,16 @@ test "wrong usage never opens a window" {
     assert parse_args(["search", "v", "two\nlines"]) == .Wrong
 }
 
-/// A temp vault on disk, and what a command run on it gave.
-priv struct Bench { temp: std.r#test.TempDir }
+/// A temp vault on disk, and a folder for the index cache its commands share.
+priv struct Bench {
+    temp: std.r#test.TempDir
+    cache: std.r#test.TempDir
+}
+
+priv fn Bench.close(move b: Bench) needs { std.sys.Fs } {
+    b.temp.close_quiet()
+    b.cache.close_quiet()
+}
 
 @derive(Eq, Show)
 priv struct Said {
@@ -54,16 +62,17 @@ priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env }
         std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
         std.sys.Fs.write_atomic(path, file.1)?
     }
-    Bench { temp }
+    let cache = std.r#test.TempDir.with_prefix("hematite-cache")?
+    Bench { temp, cache }
 }
 
 /// Runs `hematite NAME FOLDER REST...`.
-priv fn Bench.hematite(b: Bench, name: str, rest: Vec<str>) -> Said needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+priv fn Bench.hematite(b: Bench, name: str, rest: Vec<str>) -> Said needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let args: Vec<str> = [name.clone(), b.temp.path()]
     for word in rest { args.push(word.clone()) }
-    let code = run(parse_args(args))
+    let code = run(parse_args(args), .Some(b.cache.path()))
     Said { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
 }
 
@@ -103,17 +112,17 @@ priv fn garden() -> Vec<(str, str)> {
 }
 
 test "notes lists every note with its links out and in" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         assert b.hematite("notes", [])? == ok(r#"{"notes":[{"path":"Beds/Café au lait.md","title":"Café au lait","out":1,"in":1},{"path":"Beds/Soil.md","title":"Soil","out":2,"in":3},{"path":"Home.md","title":"Home","out":6,"in":1}]}"#)
     }
 }
 
 test "links gives both directions with their lines, and skips code" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         let soil = ok(r#"{"path":"Beds/Soil.md","out":[{"target":"Home","path":"Home.md","line":2,"text":"up: \"[[Home]]\""},{"target":"Café au lait","path":"Beds/Café au lait.md","line":4,"text":"Clay. [[#Later]] [[Café au lait]]"}],"in":[{"path":"Beds/Café au lait.md","line":1,"text":"Grounds for the [[soil]]."},{"path":"Home.md","line":3,"text":"- see [[Soil]] and [[Ghost|a ghost]]"},{"path":"Home.md","line":9,"text":"[soil](Beds/Soil.md)"}]}"#)
         for name in ["Soil", "soil", "Beds/Soil", "Beds/Soil.md", "/beds/soil.md"] { assert b.hematite("links", [name.clone()])? == soil }
         let home = std.json.decode<hematite.report.Links>(b.hematite("links", ["Home"])?.out)?
@@ -129,9 +138,9 @@ test "links gives both directions with their lines, and skips code" {
 }
 
 test "search finds titles and lines, code included" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         assert b.hematite("search", ["CAFE\u{301}"])? == ok(r#"{"notes":["Beds/Café au lait.md"],"lines":[{"path":"Beds/Soil.md","line":4,"text":"Clay. [[#Later]] [[Café au lait]]"}]}"#)
         assert b.hematite("search", ["not a link]]"])? == ok(r#"{"notes":[],"lines":[{"path":"Home.md","line":7,"text":"[[Soil]] [[Not a link]]"}]}"#)
         assert b.hematite("search", ["nowhere"])? == ok(r#"{"notes":[],"lines":[]}"#)
@@ -140,9 +149,9 @@ test "search finds titles and lines, code included" {
 }
 
 test "broken lists what leads nowhere, and not folders, outside places or code" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         assert b.hematite("broken", [])? == ok(r#"{"links":[{"path":"Home.md","line":3,"target":"Ghost"},{"path":"Home.md","line":4,"target":"img/gone.png"}]}"#)
         std.sys.Fs.write_atomic(b.temp.join("Beds/More.md")?, "[a](../img) [b](../../up.pdf) [c](../.hidden/x.pdf) [d](https://x.y/z) [e](no%20such.md)")?
         let links = std.json.decode<hematite.report.Broken>(b.hematite("broken", [])?.out)?.links
@@ -151,17 +160,17 @@ test "broken lists what leads nowhere, and not folders, outside places or code" 
 }
 
 test "graph prints what it always has" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench([("a.md", "[[b]] [[Ghost]]"), ("b.md", "")])?
-        defer b.temp.close_quiet()
+        defer b.close()
         assert b.hematite("graph", [])? == ok(r#"{"notes":2,"edges":[["a.md","?Ghost"],["a.md","b.md"]]}"#)
     }
 }
 
 test "new writes standard input to a new note and never over a file" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         std.sys.Stdio.Capture.feed_text("# Été\r\n[[Home]]")
         assert b.hematite("new", ["Plans/2027/Été à venir"])? == ok(r#"{"path":"Plans/2027/Été à venir.md"}"#)
         assert b.disk("Plans/2027/Été à venir.md")? == "# Été\r\n[[Home]]"
@@ -194,9 +203,9 @@ test "new writes standard input to a new note and never over a file" {
 }
 
 test "move reports where the note went, and a dry run gives the same words and writes nothing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench(garden())?
-        defer b.temp.close_quiet()
+        defer b.close()
         for (from, to, want) in [
             ("Soil", "Old beds/Terre à pot", r#"{"from":"Beds/Soil.md","to":"Old beds/Terre à pot.md","changed":["Beds/Café au lait.md","Home.md"],"failed":[]}"#),
             ("Beds/", "old BEDS/", r#"{"from":"Beds","to":"Old beds/Beds","changed":[],"failed":[]}"#),
@@ -217,11 +226,11 @@ test "move reports where the note went, and a dry run gives the same words and w
 }
 
 test "a move refuses a name with two meanings, and one that would land on something else" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench([
             ("Note.md", ""), ("a/Note.md", ""), ("a/b/Note.md", ""), ("a/One.md", "[[Note]]"), ("plans.md", ""), ("plans/x.md", ""), ("pic.png", "p"),
         ])?
-        defer b.temp.close_quiet()
+        defer b.close()
         let before = b.everything()?
         for (from, to, why) in [
             ("Note", "New", "“Note” can mean Note.md, a/Note.md, a/b/Note.md. Give one of these paths."),
@@ -256,9 +265,9 @@ test "a move refuses a name with two meanings, and one that would land on someth
 }
 
 test "a move that can't update a note says so, fails, and still reports" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench([("Old.md", ""), ("a.md", "[[Old]]"), (".real/z.md", "[[Old]]"), ("stuck.md", "[[Old]]")])?
-        defer b.temp.close_quiet()
+        defer b.close()
         std.sys.Fs.symlink(b.temp.join(".real/z.md")?, b.temp.join("linked.md")?)?
         let want = Said {
             code: 1,
@@ -276,9 +285,9 @@ test "a move that can't update a note says so, fails, and still reports" {
 }
 
 test "trash takes a note or a folder by its path only" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench([("Soil.md", "top"), ("Beds/Soil.md", "bed"), ("Beds/Only.md", ""), ("Pots/x.md", "x"), ("pic.png", "p")])?
-        defer b.temp.close_quiet()
+        defer b.close()
         for name in ["Only", "pic.png", "../Soil.md", "", "/", ".trash"] { assert b.hematite("trash", [name.clone()])? == refused("“$name” is not in the vault.") }
         assert b.hematite("trash", ["Beds/Soil.md"])? == ok(r#"{"from":"Beds/Soil.md","to":".trash/Soil.md"}"#)
         assert b.hematite("trash", ["soil"])? == ok(r#"{"from":"Soil.md","to":".trash/Soil 2.md"}"#)
@@ -290,16 +299,16 @@ test "trash takes a note or a folder by its path only" {
 }
 
 test "a file that can't be used is named on standard error" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let b = bench([("a.md", "[[raw]]")])?
-        defer b.temp.close_quiet()
+        defer b.close()
         let bytes: Vec<u8> = [0x66, 0xff]
         std.sys.Fs.write(b.temp.join("raw.md")?, bytes)?
         let said = b.hematite("search", ["f"])?
         assert said.code == 0 && said.out == "{\"notes\":[],\"lines\":[]}\n"
         assert said.err == "hematite: “raw.md” is not UTF-8, so its text and links are left out\n"
-        assert run(.Notes("/no/such/folder")) == 1
-        assert run(.Wrong) == 2
+        assert run(.Notes("/no/such/folder"), .None) == 1
+        assert run(.Wrong, .None) == 2
     }
 }
 
@@ -333,7 +342,7 @@ priv fn namesakes(ix: hematite.index.Index, id: u64) -> u64 {
 test "after any move every link leads to the same place, and nothing new is broken" (seed: u64) {
     let titles = ["Note", "note 2", "École", "A&B (x)", "Plan B", "日本"]
     let folders = ["", "a/", "a/b/", "Old beds/"]
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
         let d = Dice { state: 20_261 + seed * 7_919 }
         let names: Set<str> = Set.new()
         while names.len() < 9 { let _ = names.insert("${folders[d.pick(4)]}${titles[d.pick(6)]}") }
@@ -358,7 +367,7 @@ test "after any move every link leads to the same place, and nothing new is brok
             files.push(("$path.md", text))
         }
         let b = bench(files)?
-        defer b.temp.close_quiet()
+        defer b.close()
 
         let done: u64 = 0
         let kept: u64 = 0
@@ -388,7 +397,7 @@ test "after any move every link leads to the same place, and nothing new is brok
             for id in 0..old.notes.len() {
                 let path = old.notes[id].path.text().to_owned()
                 let .Some(now) = new.id_of(hematite.path.NotePath.parse(after(path, m.from, m.to))?) else { assert false; continue }
-                let same_text = new.notes[now].text == old.notes[id].text
+                let same_text = new.notes[now].body == old.notes[id].body
                 assert same_text != m.changed.contains(new.notes[now].path.text().to_owned())
                 assert new.notes[now].links.len() == old.notes[id].links.len()
                 for i in 0..old.notes[id].links.len() {

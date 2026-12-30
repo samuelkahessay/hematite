@@ -48,6 +48,8 @@ pub struct Listing {
     pub folders: Vec<hematite.path.FolderPath>
     /// Vault paths that could not be read.
     pub unread: Vec<str>
+    /// How many notes were satisfied from the on-disk index cache without opening their files.
+    pub cache_hits: u64 = 0
 }
 
 pub fn Vault.open(folder: str) -> Vault needs { std.sys.Fs } fails { Trouble } {
@@ -85,7 +87,14 @@ priv fn Vault.absolute(v: Vault, path: view str) -> str {
 }
 
 priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
-    a.kind == b.kind && a.len == b.len && a.modified == b.modified && a.changed == b.changed && a.inode == b.inode && a.dev == b.dev
+    a.kind == b.kind
+        && a.len == b.len
+        && a.modified == b.modified
+        && a.changed == b.changed
+        && a.inode == b.inode
+        && a.inode_hi == b.inode_hi
+        && a.dev == b.dev
+        && a.mode == b.mode
 }
 
 /// Metadata for the entry at `path`. A symlink to a file reads as that file with kind `Symlink`;
@@ -103,55 +112,243 @@ priv fn Vault.look(v: Vault, path: str) -> std.sys.Stat needs { std.sys.Fs } fai
 
 /// The text of the file at `path`, or `.None` when it is not UTF-8.
 priv fn Vault.text_of(v: Vault, path: str) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
-    let bytes = try { std.sys.Fs.read(v.absolute(path))? } catch { why => fail failed(path, why) }
-    try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .None }
+    try { .Some(std.sys.Fs.read_text(v.absolute(path))?) } catch {
+        std.Malformed { .. } => .None,
+        why => fail failed(path, why),
+    }
 }
 
-/// Reads the vault, reusing the notes in `known` whose files have not changed.
-pub fn Vault.load(v: Vault, move known: Vec<hematite.index.Note>) -> Listing needs { std.sys.Fs } {
+/// Reads the vault, reusing the notes in `known` whose files have not changed. Without `keep_text`,
+/// what is read anew leaves only its links in memory, and `read_texts` brings a text back.
+pub fn Vault.load(v: Vault, move known: Vec<hematite.index.Note>, keep_text: bool = true) -> Listing needs { std.sys.Fs } {
     let old: Map<str, hematite.index.Note> = Map.new()
     for note in move known { old.insert(note.path.text().to_owned(), note) }
-    let out = Listing { notes: [], files: [], folders: [hematite.path.FolderPath.root()], unread: [] }
+    let out = Listing.empty()
+    out.folders.push(hematite.path.FolderPath.root())
     let next: u64 = 0
     while next < out.folders.len() {
         let folder = out.folders[next].clone()
         next += 1
-        try { v.load_folder(folder, mut old, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
+        try { v.load_folder(folder, mut old, keep_text, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
     }
     out
 }
+
+priv fn Listing.empty() -> Listing { Listing { notes: [], files: [], folders: [], unread: [] } }
 
 /// Notes a path that could not be read. One that vanished during the walk is no trouble.
 priv fn Listing.missed(mut l: Listing, path: str, why: Trouble) {
     if !(why is .Gone { .. }) { l.unread.push(path.clone()) }
 }
 
-priv fn Vault.load_folder(v: Vault, folder: hematite.path.FolderPath, mut old: Map<str, hematite.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+priv fn Listing.add(mut l: Listing, move note: hematite.index.Note, keep_text: bool) {
+    if !keep_text && note.body is .Text { .. } { note.body = .Unread }
+    l.notes.push(note)
+}
+
+/// The note path of `path`, or `.None` for a file that is not a note.
+priv fn note_path(path: str) -> Option<hematite.path.NotePath> fails { Trouble } {
+    try { .Some(hematite.path.NotePath.parse(path)?) } catch {
+        hematite.path.PathRefused.NotNote => .None,
+        why => fail .Failed { path: path.clone(), why: why.message() },
+    }
+}
+
+priv fn child(folder: hematite.path.FolderPath, name: str) -> hematite.path.FolderPath fails { Trouble } {
+    try { folder.child(name)? } catch { why => fail .Failed { path: name.clone(), why: why.message() } }
+}
+
+priv fn Vault.load_folder(v: Vault, folder: hematite.path.FolderPath, mut old: Map<str, hematite.index.Note>, keep_text: bool, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
     let entries = try { std.sys.Fs.list(v.absolute(folder.text()))? } catch { why => fail failed(folder.text().to_owned(), why) }
     for entry in entries {
         if std.text.starts_with(entry.name, ".") { continue }
-        let inner = try { folder.child(entry.name)? } catch { why => fail .Failed { path: entry.name.clone(), why: why.message() } }
+        let inner = child(folder, entry.name)?
         let path = inner.text().to_owned()
         if entry.kind is .Dir {
             out.folders.push(inner)
             continue
         }
-        try { v.load_file(path, mut old, mut out)? } catch { why => out.missed(path, why) }
+        try { v.load_file(path, mut old, keep_text, mut out)? } catch { why => out.missed(path, why) }
     }
 }
 
-priv fn Vault.load_file(v: Vault, path: str, mut old: Map<str, hematite.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+priv fn Vault.load_file(v: Vault, path: str, mut old: Map<str, hematite.index.Note>, keep_text: bool, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
     let seen = v.look(path)?
     if seen.kind != .File && seen.kind != .Symlink { return }
-    let note = try { hematite.path.NotePath.parse(path)? } catch { hematite.path.PathRefused.NotNote => {
+    let .Some(note) = note_path(path)? else {
         out.files.push(path.clone())
         return
-    }, why => fail .Failed { path: path.clone(), why: why.message() } }
-    if old.remove(path) is .Some(known) && known.seen is .Some(before) && same_file(before, seen) {
+    }
+    if old.remove(path) is .Some(known) && known.seen is .Some(before) && same_file(before, seen) && !(keep_text && known.body is .Unread) {
         out.notes.push(known)
         return
     }
-    out.notes.push(hematite.index.Note.new(note, v.text_of(path)?, .Some(seen)))
+    out.add(hematite.index.Note.new(note, v.text_of(path)?, .Some(seen)), keep_text)
+}
+
+/// `load` on several threads, reusing what the index cache in `cache_dir` knows of files that have
+/// not changed. The cache holds no text, so `keep_text` goes without it. `now` is the time before
+/// the load.
+pub fn Vault.load_fast(v: Vault, cache_dir: Option<str>, keep_text: bool, now: std.time.Timestamp) -> Listing needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let .Some(dir) = cache_dir else { return v.load_wide(hematite.cache.Cache.empty(), keep_text) }
+    if keep_text { return v.load_wide(hematite.cache.Cache.empty(), true) }
+    let cached = hematite.cache.load(dir, v.root)
+    let out = v.load_wide(cached, false)
+    let worth: u64 = 0
+    for note in out.notes { if hematite.cache.keeps(note) { worth += 1 } }
+    if out.cache_hits != worth || cached.entries.len() != worth { let _ = hematite.cache.save(dir, v.root, now, out.notes) }
+    out
+}
+
+/// How many threads read files at once.
+priv const READERS: u64 = 6
+
+/// How many files of a folder a thread takes at a time.
+priv const FILES_EACH: u64 = 256
+
+priv fn Vault.load_wide(v: Vault, cached: hematite.cache.Cache, keep_text: bool) -> Listing needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let out = Listing.empty()
+    out.folders.push(hematite.path.FolderPath.root())
+    let names: Vec<Vec<str>> = []
+    while names.len() < out.folders.len() {
+        let folder = out.folders[names.len()].clone()
+        let files: Vec<str> = []
+        try { v.list_folder(folder, mut files, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
+        names.push(files)
+    }
+    let folders = out.folders.clone()
+    let work: Vec<(u64, u64)> = []
+    for folder in 0..names.len() {
+        let first: u64 = 0
+        while first < names[folder].len() {
+            work.push((folder, first))
+            first += FILES_EACH
+        }
+    }
+    let parts = std.tasks.for_n_bounded(work.len(), READERS) { i =>
+        let (folder, first) = work[i]
+        v.load_files(folders[folder], names[folder][first..std.num.min(first + FILES_EACH, names[folder].len())], cached, keep_text)
+    }
+    for part in move parts {
+        for note in move part.notes { out.notes.push(note) }
+        for file in move part.files { out.files.push(file) }
+        for path in move part.unread { out.unread.push(path) }
+        out.cache_hits += part.cache_hits
+    }
+    out
+}
+
+/// Adds the folders in `folder` to `out`, and the names of everything else to `files`.
+priv fn Vault.list_folder(v: Vault, folder: hematite.path.FolderPath, mut files: Vec<str>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+    let entries = try { std.sys.Fs.list(v.absolute(folder.text()))? } catch { why => fail failed(folder.text().to_owned(), why) }
+    for entry in move entries {
+        if std.text.starts_with(entry.name, ".") { continue }
+        if entry.kind is .Dir { out.folders.push(child(folder, entry.name)?) } else { files.push(entry.name) }
+    }
+}
+
+priv fn os_failed(path: str, why: std.os.Errno) -> Trouble {
+    if why.code == std.os.ENOENT { .Gone { path: path.clone() } } else { .Failed { path: path.clone(), why: "error ${why.code}" } }
+}
+
+/// The files called `names` in `folder`.
+priv fn Vault.load_files(v: Vault, folder: hematite.path.FolderPath, names: [str], cached: hematite.cache.Cache, keep_text: bool) -> Listing needs { std.sys.Fs, std.os.Libc } {
+    let out = Listing.empty()
+    let dir = try { std.os.DirFd.open_dir_nofollow(v.absolute(folder.text()))? } catch { why => {
+        out.missed(folder.text().to_owned(), os_failed(folder.text().to_owned(), why))
+        return out
+    } }
+    defer dir.close_quiet()
+    for name in names {
+        let path = if folder.is_root() { name.clone() } else { "${folder.text()}/$name" }
+        try { v.load_in(dir, name, path, cached, keep_text, mut out)? } catch { why => out.missed(path, why) }
+    }
+    out
+}
+
+/// `load_file` for the file `name` in the open folder `dir`.
+priv fn Vault.load_in(v: Vault, dir: std.os.DirFd, name: str, path: str, cached: hematite.cache.Cache, keep_text: bool, mut out: Listing) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let seen = std.sys.stat_meta(try { dir.borrow_dir().fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)? } catch { why => fail os_failed(path, why) })
+    if seen.kind is .Symlink {
+        let none: Map<str, hematite.index.Note> = Map.new()
+        return v.load_file(path, mut none, keep_text, mut out)?
+    }
+    if !(seen.kind is .File) { return }
+    let .Some(note) = note_path(path)? else {
+        out.files.push(path.clone())
+        return
+    }
+    if cached.lookup(path, seen) is .Some(hit) {
+        out.cache_hits += 1
+        out.notes.push(hematite.index.Note { path: note, body: if hit.utf8 { .Unread } else { .NotText }, links: hit.links.clone(), seen: .Some(seen) })
+        return
+    }
+    let fd = try { dir.borrow_dir().open_at_bytes(name, std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_CLOEXEC, 0u32)? } catch { why => fail os_failed(path, why) }
+    defer { let _ = try std.os.close(move fd) }
+    let (now, text) = try {
+        let now = std.sys.stat_meta(fd.fstat()?)
+        (now, read_all(fd, now.len)?)
+    } catch { why => fail os_failed(path, why) }
+    out.add(hematite.index.Note.new(note, move text, .Some(now)), keep_text)
+}
+
+/// The text of an open file of about `len` bytes, or `.None` when it is not UTF-8.
+priv fn read_all(fd: std.os.Fd, len: u64) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.with_capacity(len + 1)
+    while b.read_from_fd(fd, std.num.max(len + 1 - std.num.min(b.len(), len), 4096))? > 0 {}
+    try { .Some(std.bytes.Bytes.into_str(move b)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The note at `path` as its file is now, or `.None` when the file can't be read.
+priv fn Vault.read_note(v: Vault, path: hematite.path.NotePath) -> Option<hematite.index.Note> needs { std.sys.Fs } {
+    let name = path.text().to_owned()
+    try {
+        let seen = v.look(name)?
+        .Some(hematite.index.Note.new(path.clone(), v.text_of(name)?, .Some(seen)))
+    } catch { why => {
+        let _ = why
+        .None
+    } }
+}
+
+/// Brings the texts of the notes `ids` into memory. Their links are scanned again, because a file
+/// may have changed since it was listed and the links must fit the text. A note whose file can't be
+/// read stays `Unread`.
+pub fn Vault.read_texts(v: Vault, mut ix: hematite.index.Index, ids: Vec<u64>) needs { std.sys.Fs } {
+    let read: Vec<(u64, hematite.index.Note)> = []
+    for id in ix.unread(ids) {
+        if v.read_note(ix.notes[id].path) is .Some(note) { read.push((id, note)) }
+    }
+    ix.put(move read)
+}
+
+/// `read_texts` on several threads.
+pub fn Vault.read_texts_fast(v: Vault, mut ix: hematite.index.Index, ids: Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let todo = ix.unread(ids)
+    let paths = [ix.notes[id].path.clone() for id in todo]
+    let read: Vec<(u64, hematite.index.Note)> = []
+    let found = std.tasks.for_n_bounded(paths.len(), READERS) { i => v.read_note(paths[i]) }
+    let at: u64 = 0
+    for note in move found {
+        if note is .Some(note) { read.push((todo[at], note)) }
+        at += 1
+    }
+    ix.put(move read)
+}
+
+/// What can be shown before the vault is read: the entries at its root, and the note `open` when
+/// it is there and is text.
+pub fn Vault.peek(v: Vault, open: Option<hematite.path.NotePath>) -> (Listing, Option<hematite.index.Note>) needs { std.sys.Fs } {
+    let out = Listing.empty()
+    let root = hematite.path.FolderPath.root()
+    out.folders.push(root.clone())
+    let names: Vec<str> = []
+    try { v.list_folder(root, mut names, mut out)? } catch { why => out.missed("", why) }
+    for name in names {
+        if try { hematite.path.NotePath.parse(name)? } is .Ok(path) { out.notes.push(hematite.index.Note { path, body: .Unread }) }
+    }
+    let note = if open is .Some(path) { v.read_note(path) } else { Option<hematite.index.Note>.None }
+    (out, note)
 }
 
 /// What to do about a folder that is not there.
@@ -293,7 +490,7 @@ pub fn Vault.move_linked(v: Vault, ix: hematite.index.Index, m: hematite.index.M
     for edit in plan.edits {
         let old = ix.notes[edit.note].path
         let new = m.apply_note(old)
-        let base = ix.notes[edit.note].text ?? ""
+        let base = ix.notes[edit.note].text() ?? ""
         let done = try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save(new, base, edit.text)? is .Done { .. } } } catch { why => {
             let _ = why
             false

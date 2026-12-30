@@ -171,7 +171,7 @@ priv fn spots(ix: hematite.index.Index, id: u64) -> Vec<Spot> {
     let links = ix.notes[id].links
     let out = [Spot { link, line: 1 } for link in 0..links.len() if leaves(ix.targets[id][link], id)]
     out.sort_by { a, b => links[a.link].span.start.cmp(links[b.link].span.start) }
-    let .Some(text) = ix.notes[id].text else { return out }
+    let .Some(text) = ix.notes[id].text() else { return out }
     let bytes: [u8] = text
     let at: u64 = 0
     let line: u64 = 1
@@ -185,5 +185,5 @@ priv fn spots(ix: hematite.index.Index, id: u64) -> Vec<Spot> {
 }
 
 priv fn around(ix: hematite.index.Index, id: u64, spot: Spot) -> str {
-    hematite.index.context(ix.notes[id].text ?? "", ix.notes[id].links[spot.link].span)
+    ix.notes[id].around(spot.link)
 }

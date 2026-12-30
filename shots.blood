@@ -213,7 +213,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         let big = temp.join("Big")?
         for note in hematite.bench.sample(600)?.notes {
             std.sys.Fs.make_dir_all("$big/${note.path.folder().text()}")?
-            std.sys.Fs.write_atomic("$big/${note.path.text()}", note.text ?? "")?
+            std.sys.Fs.write_atomic("$big/${note.path.text()}", note.text() ?? "")?
         }
         st.s.open_vault(big)
         st.send(.ToggleGraph)

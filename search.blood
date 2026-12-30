@@ -24,7 +24,7 @@ pub fn find(ix: hematite.index.Index, text: str) -> Found {
     let out = Found { titles: [], lines: [] }
     for id in 0..ix.notes.len() {
         if holds(hematite.path.fold(ix.notes[id].path.title()), wanted) { out.titles.push(id) }
-        let .Some(source) = ix.notes[id].text else { continue }
+        let .Text { text: source } = ix.notes[id].body else { continue }
         let number: u64 = 0
         for line in std.text.lines_views(source) {
             number += 1

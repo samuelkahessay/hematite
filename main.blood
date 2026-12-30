@@ -73,22 +73,30 @@ priv struct Look {
     folders: Vec<hematite.path.FolderPath>
 }
 
-priv fn read(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { hematite.vault.Trouble } {
+priv fn read(folder: str, cache_dir: Option<str>, keep_text: bool = false) -> Look needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { hematite.vault.Trouble } {
     let vault = hematite.vault.Vault.open(folder)?
-    let listing = vault.load([])
+    let listing = vault.load_fast(cache_dir, keep_text, std.sys.Clock.wall())
     listing.unread.sort()
-    for path in listing.unread { std.sys.Stdio.eprintln("hematite: could not read “$path”") }
+    for path in listing.unread { could_not_read(path) }
     listing.folders.sort_by { a, b => a.text().cmp(b.text()) }
     Look { vault, ix: hematite.index.Index.new(listing.notes, listing.files), folders: listing.folders }
 }
 
 /// `read`, also naming the notes that are there but have no text to look at.
-priv fn read_notes(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { hematite.vault.Trouble } {
-    let look = read(folder)?
+priv fn read_notes(folder: str, cache_dir: Option<str>, keep_text: bool = false) -> Look needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { hematite.vault.Trouble } {
+    let look = read(folder, cache_dir, keep_text)?
     for note in look.ix.notes {
-        if note.text is .None { std.sys.Stdio.eprintln("hematite: “${note.path.text()}” is not UTF-8, so its text and links are left out") }
+        if note.body is .NotText { std.sys.Stdio.eprintln("hematite: “${note.path.text()}” is not UTF-8, so its text and links are left out") }
     }
     look
+}
+
+priv fn could_not_read(path: view str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("hematite: could not read “$path”") }
+
+/// Brings in the texts of the notes `ids`.
+priv fn Look.read_texts(mut l: Look, ids: Vec<u64>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    l.vault.read_texts_fast(mut l.ix, ids)
+    for id in l.ix.unread(ids) { could_not_read(l.ix.notes[id].path.text()) }
 }
 
 priv fn print(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$json\n")? }
@@ -98,27 +106,34 @@ priv fn typed_text() -> str needs { std.sys.Stdio } fails { hematite.operand.Ref
     try { bytes.to_str()? } catch { std.Malformed { .. } => fail hematite.operand.Refused { why: "Standard input is not UTF-8." } }
 }
 
-priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, hematite.operand.Refused, hematite.vault.Trouble } {
+/// Notes with a link that leads nowhere.
+priv fn with_broken_links(ix: hematite.index.Index) -> Vec<u64> {
+    [id for id in 0..ix.notes.len() if ix.targets[id].any { target => target is .Missing || target is .Nothing }]
+}
+
+priv fn answer(command: Command, cache_dir: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, hematite.operand.Refused, hematite.vault.Trouble } {
     match command {
         .Help => std.sys.Stdio.write_out("$USAGE\n")?,
         .Wrong | .Open { .. } => {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
-        .Graph { folder } => print(std.json.encode(hematite.report.graph(read(folder)?.ix)))?,
-        .Notes { folder } => print(std.json.encode(hematite.report.notes(read_notes(folder)?.ix)))?,
+        .Graph { folder } => print(std.json.encode(hematite.report.graph(read(folder, cache_dir)?.ix)))?,
+        .Notes { folder } => print(std.json.encode(hematite.report.notes(read_notes(folder, cache_dir)?.ix)))?,
         .Links { folder, note } => {
-            let look = read_notes(folder)?
+            let look = read_notes(folder, cache_dir)?
             let id = hematite.operand.note(look.ix, note)?
+            look.read_texts(look.ix.beside(id, look.ix.incoming[id].len()))
             print(std.json.encode(hematite.report.links(look.ix, id)))?
         }
-        .Search { folder, text } => print(std.json.encode(hematite.report.search(read_notes(folder)?.ix, text)))?,
+        .Search { folder, text } => print(std.json.encode(hematite.report.search(read_notes(folder, cache_dir, true)?.ix, text)))?,
         .Broken { folder } => {
-            let look = read_notes(folder)?
+            let look = read_notes(folder, cache_dir)?
+            look.read_texts(with_broken_links(look.ix))
             print(std.json.encode(hematite.report.broken(look.ix, look.folders)))?
         }
         .New { folder, path } => {
-            let look = read(folder)?
+            let look = read(folder, cache_dir)?
             let note = hematite.operand.new_note(look.folders, path)?
             look.vault.create_note(note, typed_text()?)?
             print(std.json.encode(hematite.report.New { path: note.text().to_owned() }))?
@@ -127,9 +142,10 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             // Moves take turns, so that one started beside another finds the links it left.
             let held = hematite.vault.Vault.open(folder)?.hold()
             defer { if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
-            let look = read_notes(folder)?
+            let look = read_notes(folder, cache_dir)?
             let item = hematite.operand.item(look.ix, look.folders, from)?
             let m = hematite.operand.destination(look.folders, item, to)?
+            look.read_texts(look.ix.unread(look.ix.plan(m).stuck))
             let report = hematite.report.moved(m, look.vault.move_linked(look.ix, m, dry_run)?)
             print(std.json.encode(report))?
             if !report.failed.is_empty() {
@@ -138,7 +154,7 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             }
         }
         .Trash { folder, path } => {
-            let look = read(folder)?
+            let look = read(folder, cache_dir)?
             let item = hematite.operand.item_at(look.ix, look.folders, path)?
             let to = look.vault.trash(item)?
             print(std.json.encode(hematite.report.Trash { from: item.text(), to }))?
@@ -148,8 +164,8 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
 }
 
 /// Does what `command` asks and gives the exit code. Opening a window is left to `main`.
-pub fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let why = try { return answer(command)? } catch {
+pub fn run(command: Command, cache_dir: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let why = try { return answer(command, cache_dir)? } catch {
         std.sys.IoError { .. } => return 1,
         hematite.operand.Refused { why } => why,
         trouble => trouble.message(),
@@ -162,12 +178,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
     let command = parse_args(args)
-    let .Open { folder } = command else { return run(command) }
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        let memory: Option<str> = if std.sys.home_dir() is .Some(home) { .Some("$home/Library/Application Support/Hematite") } else { .None }
-        try { hematite.window.run(folder, memory)? } catch { why => {
-            std.sys.Stdio.eprintln("hematite: ${why.path}: ${why.kind}")
-            1
-        } }
+    let home = std.sys.home_dir()
+    let cache_dir: Option<str> = if home is .Some(h) { .Some("$h/Library/Caches/Hematite") } else { .None }
+    provide { std.tasks.PoolTasks } {
+        let .Open { folder } = command else { return run(command, cache_dir) }
+        provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            let memory: Option<str> = if home is .Some(h) { .Some("$h/Library/Application Support/Hematite") } else { .None }
+            try { hematite.window.run(folder, memory, cache_dir)? } catch { why => {
+                std.sys.Stdio.eprintln("hematite: ${why.path}: ${why.kind}")
+                1
+            } }
+        }
     }
 }

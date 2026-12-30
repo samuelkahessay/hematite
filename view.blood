@@ -153,7 +153,8 @@ priv fn middle(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, 
         return
     }
     let .Some(doc) = s.doc else {
-        hint(mut v, if s.index.notes.is_empty() { "This folder has no notes yet. Press ⌘N to write the first one." } else { "Pick a note on the left, or press ⌘N to write a new one." }, t)
+        let msg = if s.loading { "Loading vault…" } else if s.index.notes.is_empty() { "This folder has no notes yet. Press ⌘N to write the first one." } else { "Pick a note on the left, or press ⌘N to write a new one." }
+        hint(mut v, msg, t)
         return
     }
     match s.sync() {
@@ -242,13 +243,19 @@ priv fn bar(mut v: ui.View<hematite.app.Msg>, text: str, yes: str, move on_yes: 
 }
 
 /// Links to the open note listed before the user asks for all of them.
-priv const LINKS_FIRST: u64 = 100
-
 /// The local graph and the notes that link here.
 priv fn links_panel(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, t: hematite.theme.Theme) {
     let .Some(doc) = s.doc else { return }
     let side = v.style(ui.Style { bg: .Some(t.side) })
     v.col("links", ui.Box { w: .Fixed { pt: hematite.look.PANEL_W }, h: .Fill, style: side }) { mut v =>
+        if s.loading {
+            v.spacer("gap", .Fill, .Fixed { pt: hematite.look.LOCAL_GRAPH_H })
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line) }) })
+            v.col("loading", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+                styled(mut v, "title", "Loading links…", t.soft, 12.0, ui.FACE_SEMIBOLD)
+            }
+            return
+        }
         graph(mut v, "near", "Notes around this one", .Near, s.near, s.near.graph.find(doc.path), hematite.graph.Size { w: hematite.look.PANEL_W, h: hematite.look.LOCAL_GRAPH_H }, t)
         let shown = std.num.max(s.near.graph.nodes.len(), 1) - 1
         let all = if s.near.graph.find(doc.path) is .Some(node) { s.near.graph.nodes[node].degree } else { 0 }
@@ -267,12 +274,12 @@ priv fn backlinks(mut v: ui.View<hematite.app.Msg>, ix: hematite.index.Index, do
     let title = match count { 0 => "No other note links here", 1 => "Linked from 1 note", _ => "Linked from $count notes" }
     styled(mut v, "title", title, if count == 0 { t.soft } else { t.text }, 12.0, ui.FACE_SEMIBOLD)
     v.describe_heading()
-    let first = if doc.all_links { links.len() } else { std.num.min(links.len(), LINKS_FIRST) }
+    let first = if doc.all_links { links.len() } else { std.num.min(links.len(), hematite.app.LINKS_FIRST) }
     for i in 0..first {
         let from = ix.notes[links[i].note]
         // Two links on one line of the same note would only repeat it.
-        let context = hematite.index.context(from.text ?? "", from.links[links[i].link].span)
-        if i > 0 && links[i].note == links[i - 1].note && context == hematite.index.context(from.text ?? "", from.links[links[i - 1].link].span) { continue }
+        let context = from.around(links[i].link)
+        if i > 0 && links[i].note == links[i - 1].note && context == from.around(links[i - 1].link) { continue }
         let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.raised) })
         v.col_ix(i, ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 6.0), gap: 2.0, style }) { mut v =>
             v.on_click(.Follow { goes: .Note { path: from.path.clone(), heading: "" } })

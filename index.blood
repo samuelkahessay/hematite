@@ -1,18 +1,38 @@
 /// What links to what. Pure: the vault hands in the files, and renames come back as edits.
 namespace hematite.index
 
+/// What is known of a note's text.
+@derive(Eq, Show)
+pub enum Body {
+    Text { text: str }
+    /// Not valid UTF-8: the note exists, but has no links and is never written.
+    NotText
+    /// Only the links are known. `Vault.read_texts` brings the text in.
+    Unread
+}
+
 pub struct Note {
     pub path: hematite.path.NotePath
-    /// `.None` when the file is not valid UTF-8: the note exists, but has no links and is never written.
-    pub text: Option<str>
+    pub body: Body
     pub links: Vec<hematite.links.Link> = []
-    /// The file's metadata when `text` was read, so a rescan can skip files that did not change.
+    /// The file's metadata when it was read, so a rescan can skip files that did not change.
     pub seen: Option<std.sys.Stat> = .None
 }
 
+/// A note with the text of its file, or `.None` when that is not UTF-8.
 pub fn Note.new(move path: hematite.path.NotePath, move text: Option<str>, seen: Option<std.sys.Stat> = .None) -> Note {
     let links = if text is .Some(source) { hematite.links.scan(source) } else { [] }
-    Note { path, text, links, seen }
+    let body: Body = if move text is .Some(source) { .Text { text: source } } else { .NotText }
+    Note { path, body, links, seen }
+}
+
+/// The note's text, or `.None` when it is not UTF-8 or not in memory.
+pub fn Note.text(n: Note) -> Option<view str> { if n.body is .Text { text } { .Some(text) } else { .None } }
+
+/// The line the note's link number `link` stands on, or nothing while the text is not in memory.
+pub fn Note.around(n: Note, link: u64) -> str {
+    let .Some(text) = n.text() else { return "" }
+    context(text, n.links[link].span)
 }
 
 /// Where a link leads.
@@ -56,7 +76,7 @@ priv fn Names.new(move texts: Vec<str>) -> Names {
 
 /// The file at exactly `path`. Two paths that differ only by case can exist on a case-sensitive
 /// disk, and then the one typed exactly wins.
-priv fn Names.at(n: Names, path: str) -> Option<u64> {
+priv fn Names.at(n: Names, path: view str) -> Option<u64> {
     let .Some(ids) = n.paths.get_view_str(hematite.path.fold(path)) else { return .None }
     for id in ids {
         if n.texts[id] == path { return .Some(id) }
@@ -65,7 +85,7 @@ priv fn Names.at(n: Names, path: str) -> Option<u64> {
 }
 
 /// The file called `name`: the one in `folder` first, then the shortest path, then alphabetical.
-priv fn Names.called(n: Names, name: str, folder: str) -> Option<u64> {
+priv fn Names.called(n: Names, name: view str, folder: view str) -> Option<u64> {
     let .Some(ids) = n.names.get_view_str(hematite.path.fold(name)) else { return .None }
     let best = ids[0]
     for id in ids {
@@ -74,7 +94,7 @@ priv fn Names.called(n: Names, name: str, folder: str) -> Option<u64> {
     .Some(best)
 }
 
-priv fn Names.closer(n: Names, a: u64, b: u64, folder: str) -> bool {
+priv fn Names.closer(n: Names, a: u64, b: u64, folder: view str) -> bool {
     let (x, y) = (n.texts.get_view(a) ?? "", n.texts.get_view(b) ?? "")
     let here_x = parent_of(x) == folder
     let here_y = parent_of(y) == folder
@@ -105,23 +125,46 @@ pub struct Index {
 pub fn Index.new(move notes: Vec<Note>, move files: Vec<str>) -> Index {
     notes.sort_by { a, b => a.path.text().cmp(b.path.text()) }
     files.sort()
+    let n = notes.len()
     let note_names = Names.new([note.path.link_text().to_owned() for note in notes])
     let file_names = Names.new(files.clone())
-    let ix = Index { notes, files, note_names, file_names, targets: [], incoming: [] }
-    for id in 0..ix.notes.len() { ix.targets.push(ix.resolve_all(id)) }
+    let ix = Index { notes, files, note_names, file_names, targets: Vec.with_capacity(n), incoming: [] }
+    for id in 0..n { ix.targets.push(ix.resolve_all(id)) }
     ix.count_incoming()
     ix
 }
 
 pub fn Index.empty() -> Index { Index.new([], []) }
 
-/// Replaces one note's text. Paths stay as they are, so only this note's links resolve again.
+/// Replaces notes whose files were read again. Paths stay as they are, so only the links of these
+/// notes resolve again.
+pub fn Index.put(mut ix: Index, move notes: Vec<(u64, Note)>) {
+    let relinked = false
+    for (id, note) in move notes {
+        let same = ix.notes[id].links == note.links
+        ix.notes[id] = note
+        if same { continue }
+        ix.targets[id] = ix.resolve_all(id)
+        relinked = true
+    }
+    if relinked { ix.count_incoming() }
+}
+
 pub fn Index.set_text(mut ix: Index, id: u64, move text: str, seen: Option<std.sys.Stat>) {
-    ix.notes[id].links = hematite.links.scan(text)
-    ix.notes[id].text = .Some(text)
-    ix.notes[id].seen = seen
-    ix.targets[id] = ix.resolve_all(id)
-    ix.count_incoming()
+    ix.put([(id, Note.new(ix.notes[id].path.clone(), .Some(text), seen))])
+}
+
+/// Those of `ids` whose text is not in memory.
+pub fn Index.unread(ix: Index, ids: Vec<u64>) -> Vec<u64> { [id for id in ids if ix.notes[id].body is .Unread] }
+
+/// Note `id` and the notes behind the first `most` links to it: the texts that showing it takes.
+pub fn Index.beside(ix: Index, id: u64, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = [id]
+    let links = ix.incoming[id]
+    for i in 0..std.num.min(links.len(), most) {
+        if links[i].note != out[out.len() - 1] { out.push(links[i].note) }
+    }
+    out
 }
 
 priv fn Index.count_incoming(mut ix: Index) {
@@ -149,7 +192,7 @@ pub fn Index.resolve(ix: Index, from: hematite.path.NotePath, link: hematite.lin
 
 /// The note at exactly this path.
 pub fn Index.id_of(ix: Index, path: hematite.path.NotePath) -> Option<u64> {
-    let .Some(id) = ix.note_names.at(path.link_text().to_owned()) else { return .None }
+    let .Some(id) = ix.note_names.at(path.link_text()) else { return .None }
     if ix.notes[id].path == path { .Some(id) } else { .None }
 }
 
@@ -158,7 +201,7 @@ pub fn Index.id_of(ix: Index, path: hematite.path.NotePath) -> Option<u64> {
 /// there is one, because that is its whole path.
 pub fn Index.named(ix: Index, typed: str) -> Vec<u64> {
     let full = unrooted(typed)
-    let short = without_md(full).to_owned()
+    let short = without_md(full)
     let bare = !std.text.contains(typed, "/")
     let there = ix.note_names.paths.get_cloned(hematite.path.fold(short)) ?? []
     if there.is_empty() || (bare && short == full) {
@@ -168,18 +211,18 @@ pub fn Index.named(ix: Index, typed: str) -> Vec<u64> {
     if exact.len() == 1 { exact } else { there }
 }
 
-priv fn without_md(path: str) -> view str {
+priv fn without_md(path: view str) -> view str {
     if hematite.path.is_note_name(path) { path[0..path.len - 3] } else { path[0..path.len] }
 }
 
 /// `typed` without the slash that may stand for the vault root.
-priv fn unrooted(typed: str) -> str { typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len].clone() }
+priv fn unrooted(typed: view str) -> view str { typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len] }
 
 /// A wiki target is a vault path or, with no slash, a file name.
 priv fn find_wiki(notes: Names, files: Names, folder: hematite.path.FolderPath, typed: str) -> Target {
     let full = unrooted(typed)
     let bare = !std.text.contains(typed, "/")
-    let short = without_md(full).to_owned()
+    let short = without_md(full)
     if notes.at(short) is .Some(id) { return .Note(id) }
     if bare && notes.called(short, folder.text()) is .Some(id) { return .Note(id) }
     if files.at(full) is .Some(id) { return .File(id) }
@@ -194,7 +237,7 @@ priv fn find_relative(notes: Names, files: Names, folder: hematite.path.FolderPa
     // `.None` is outside the vault, so nothing here can match.
     let .Some(path) = hematite.path.resolve(folder, typed) else { return miss }
     if note {
-        if notes.at(without_md(path).to_owned()) is .Some(id) { return .Note(id) }
+        if notes.at(without_md(path)) is .Some(id) { return .Note(id) }
     } else if files.at(path) is .Some(id) {
         return .File(id)
     }
@@ -322,7 +365,6 @@ pub fn Index.plan(ix: Index, m: Move) -> Plan {
     }
     let plan = Plan { edits: [], stuck: [] }
     for id in 0..ix.notes.len() {
-        let .Some(text) = ix.notes[id].text else { continue }
         let folder = moved[id].folder()
         let changes: Vec<(hematite.links.Span, str)> = []
         let stuck = false
@@ -336,8 +378,10 @@ pub fn Index.plan(ix: Index, m: Move) -> Plan {
                 .None => stuck = true,
             }
         }
+        if !changes.is_empty() {
+            if ix.notes[id].text() is .Some(text) { plan.edits.push(Edit { note: id, text: splice(text, changes) }) } else { stuck = true }
+        }
         if stuck { plan.stuck.push(id) }
-        if !changes.is_empty() { plan.edits.push(Edit { note: id, text: splice(text, changes) }) }
     }
     plan
 }

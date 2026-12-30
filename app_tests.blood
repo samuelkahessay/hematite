@@ -32,6 +32,12 @@ priv fn Bench.open(mut b: Bench, path: str) needs { std.sys.Fs, ui.desktop.Host 
     b.send(.Follow { goes: .Note { path: hematite.path.NotePath.parse(path)?, heading: "" } })
 }
 
+/// Starts again from what a session left.
+priv fn Bench.reopen(mut b: Bench, last: hematite.session.Session) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    b.s = State.new()
+    if b.s.start(.None, last) is .Some(opening) { b.s.finish(opening.read(.None)) }
+}
+
 /// Types `text` at the start of the open note.
 priv fn Bench.write(mut b: Bench, text: str) needs { std.sys.Fs, ui.desktop.Host } {
     b.send(.Edit { op: .Go { to: 0, extend: false, goal: .None }, top: 0.0 })
@@ -293,31 +299,27 @@ test "following a missing link creates the note and opens it for writing" {
 }
 
 test "a session reopens the note it left, and copes when it is gone" {
-    provide { std.sys.Host, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let b = bench([("a.md", "one"), ("in/b.md", "two")])?
         defer b.temp.close_quiet()
         b.open("in/b.md")?
         let left = b.s.session(.None)
-        b.s = State.new()
-        b.s.resume(left)
+        b.reopen(left)
         assert b.path() == "in/b.md"
         assert b.text() == "two"
         assert b.s.rows.len() == 3
 
         std.sys.Fs.remove(b.temp.join("in/b.md")?)?
-        b.s = State.new()
-        b.s.resume(left)
+        b.reopen(left)
         assert b.s.vault is .Some(_)
         assert b.path() == "(no note)"
         assert b.notice() == ""
 
-        b.s = State.new()
-        b.s.resume(hematite.session.Session { vault: .Some(b.temp.join("nowhere")?), note: .Some("a.md") })
+        b.reopen(hematite.session.Session { vault: .Some(b.temp.join("nowhere")?), note: .Some("a.md") })
         assert b.s.vault is .None
         assert b.notice() != ""
 
-        b.s = State.new()
-        b.s.resume(hematite.session.Session {})
+        b.reopen(hematite.session.Session {})
         assert b.s.vault is .None
         assert b.notice() == ""
     }
@@ -336,7 +338,7 @@ test "opening a note sets nothing in motion" {
 }
 
 test "a chosen theme is remembered across launches, and a missing vault theme falls back with a notice" {
-    provide { std.sys.Host, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let b = bench([
             ("a.md", "hello"),
             (".obsidian/themes/Slate/manifest.json", "{\"name\":\"Slate\"}"),
@@ -350,8 +352,7 @@ test "a chosen theme is remembered across launches, and a missing vault theme fa
         assert b.s.theme == hematite.theme.Preset.Nord.theme()
         assert b.s.rev > before_rev
         let left = b.s.session(.None)
-        b.s = State.new()
-        b.s.resume(left)
+        b.reopen(left)
         assert b.s.choice == .Preset { preset: .Nord }
         assert b.s.theme == hematite.theme.Preset.Nord.theme()
 
@@ -359,14 +360,12 @@ test "a chosen theme is remembered across launches, and a missing vault theme fa
         b.send(.PickTheme { choice: .Vault { folder: "Slate", darkness: .Light } })
         assert !b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0xf4f3ef, 1.0)
         let saved_vault = b.s.session(.None)
-        b.s = State.new()
-        b.s.resume(saved_vault)
+        b.reopen(saved_vault)
         assert !b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0xf4f3ef, 1.0)
         assert b.notice() == ""
 
         std.sys.Fs.remove(b.temp.join(".obsidian/themes/Slate/theme.css")?)?
-        b.s = State.new()
-        b.s.resume(saved_vault)
+        b.reopen(saved_vault)
         assert b.s.choice == hematite.theme.Choice.default()
         assert b.s.theme == hematite.theme.Theme.default()
         assert std.text.contains(b.notice(), "Slate")
@@ -425,5 +424,61 @@ test "the chooser's sample for Match Obsidian follows macOS once that is known" 
         b.s.set_system_dark(false)
         assert !b.s.theme_options[0].swatch.dark
         assert b.s.theme.dark
+    }
+}
+
+/// Where the links of the open page lead.
+priv fn Bench.goes(b: Bench) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in b.s.page {
+        let .Text { runs } = block.content else { continue }
+        for run in runs {
+            match run.goes {
+                .Note { path, .. } => out.push(path.text().to_owned()),
+                .Missing { .. } => out.push("missing"),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+test "until the whole vault is read, links lead nowhere and nothing changes" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
+        let b = bench([("Hub.md", "See [[Deep]] and [[Ghost]]."), ("sub/Deep.md", "Back to [[Hub]].")])?
+        defer b.temp.close_quiet()
+        b.open("Hub.md")?
+        let left = b.s.session(.None)
+        b.s = State.new()
+        let .Some(opening) = b.s.start(.None, left) else { fail std.sys.IoError { kind: .NotFound, path: "vault" } }
+        assert b.s.loading && b.s.sync() == .Clean
+        assert b.path() == "Hub.md" && b.text() == "See [[Deep]] and [[Ghost]]."
+        assert b.goes().is_empty()
+
+        b.send(.Follow { goes: .Missing { path: .Some(hematite.path.NotePath.parse("Deep.md")?) } })
+        b.send(.Ask { ask: .NewNote { folder: hematite.path.FolderPath.root() } })
+        b.send(.Edit { op: .Insert { text: "x" }, top: 0.0 })
+        b.send(.ToggleMode)
+        b.send(.ToggleGraph)
+        assert !b.has("Deep.md")? && b.s.prompt is .None && b.s.mode == .Read && b.s.screen == .Note
+        assert b.disk("Hub.md")? == "See [[Deep]] and [[Ghost]]."
+
+        b.s.finish(opening.read(.None))
+        assert !b.s.loading && b.path() == "Hub.md"
+        assert b.goes() == ["sub/Deep.md", "missing"]
+    }
+}
+
+test "a theme chosen earlier shows from the first picture on" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "hello")])?
+        defer b.temp.close_quiet()
+        b.send(.PickTheme { choice: .Preset { preset: .Nord } })
+        let left = b.s.session(.None)
+        b.s = State.new()
+        let .Some(opening) = b.s.start(.None, left) else { fail std.sys.IoError { kind: .NotFound, path: "vault" } }
+        assert b.s.loading && b.s.theme == hematite.theme.Preset.Nord.theme()
+        b.s.finish(opening.read(.None))
+        assert b.s.choice == .Preset { preset: .Nord } && b.s.theme == hematite.theme.Preset.Nord.theme()
     }
 }

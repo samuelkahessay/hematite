@@ -30,6 +30,10 @@ pub struct Doc {
     pub all_links: bool = false
 }
 
+priv fn Doc.new(path: hematite.path.NotePath, text: str) -> Doc {
+    Doc { path: path.clone(), editor: hematite.editor.Editor.new(text.clone()), base: text.clone() }
+}
+
 /// A question the user is answering.
 @derive(Eq, Show)
 pub enum Ask {
@@ -87,6 +91,9 @@ pub enum Which { Whole, Near }
 
 pub struct State {
     pub vault: Option<hematite.vault.Vault> = .None
+    /// Until the whole vault is read, only the open note and the names at the vault's root show,
+    /// links lead nowhere and nothing can change.
+    pub loading: bool = false
     /// The vault as it is on disk.
     pub index: hematite.index.Index
     pub folders: Vec<hematite.path.FolderPath> = []
@@ -168,10 +175,15 @@ pub fn State.new() -> State {
 /// `.Some(.None)` when it is not UTF-8.
 priv fn State.on_disk(s: State, path: hematite.path.NotePath) -> Option<Option<str>> {
     let .Some(id) = s.index.id_of(path) else { return .None }
-    .Some(s.index.notes[id].text.clone())
+    match s.index.notes[id].body {
+        .Text { text } => .Some(.Some(text.clone())),
+        .NotText => .Some(.None),
+        .Unread => .None,
+    }
 }
 
 pub fn State.sync(s: State) -> Sync {
+    if s.loading { return .Clean }
     let .Some(doc) = s.doc else { return .Clean }
     let same = doc.editor.text() == doc.base
     match s.on_disk(doc.path) {
@@ -198,27 +210,58 @@ pub fn State.is_moving(s: State) -> bool {
 
 priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice { text: text.clone(), tone }) }
 
+/// How many links to the open note show until the user asks for all.
+pub const LINKS_FIRST: u64 = 100
+
+/// The state for a newly opened vault: only the look, and what was said, stay.
+priv fn State.fresh(s: State, vault: hematite.vault.Vault) -> State {
+    State { vault: .Some(vault.clone()), notice: s.notice.clone(), rev: s.rev, choice: s.choice.clone(), theme: s.theme.clone(), system_dark: s.system_dark, ..State.new() }
+}
+
 pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     if !s.leave() { return }
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
-    s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, choice: s.choice.clone(), theme: s.theme.clone(), system_dark: s.system_dark, ..State.new() }
+    s = s.fresh(vault)
     s.load()
     if !(s.choice is .Preset { .. }) { s.apply_theme(s.choice.clone(), s.notice is .None) }
 }
 
-/// Opens the vault and the note a session left open, and restores its theme.
-pub fn State.resume(mut s: State, last: hematite.session.Session) needs { std.sys.Fs } {
-    if last.vault is .Some(folder) {
-        s.open_vault(folder)
-        if last.note is .Some(note) {
-            let here = [n.path.clone() for n in s.index.notes if n.path.text() == note]
-            if !here.is_empty() { s.go(here[0], "") }
+/// The rest of the work `start` leaves. It touches no state, so it can run on another thread.
+pub struct Opening {
+    pub vault: hematite.vault.Vault
+    pub note: Option<hematite.path.NotePath>
+}
+
+/// Opens `folder`, or what `last` left open. This shows only what takes no time to read, and what
+/// it gives back has the rest, for `finish`. It is `.None` when there is nothing to open.
+pub fn State.start(mut s: State, folder: Option<str>, last: hematite.session.Session) -> Option<Opening> needs { std.sys.Fs } {
+    let opening: Option<Opening> = .None
+    let note: Option<hematite.path.NotePath> = .None
+    if folder is .None && last.note is .Some(name) && try { hematite.path.NotePath.parse(name)? } is .Ok(path) { note = .Some(path) }
+    if (if folder is .Some(_) { folder } else { last.vault }) is .Some(path) {
+        match try hematite.vault.Vault.open(path) {
+            .Err(why) => s.say(.Bad, why.message()),
+            .Ok(vault) => {
+                s.show_early(vault, note)
+                opening = .Some(Opening { vault, note })
+            }
         }
     }
     if last.theme is .Some(choice) { s.apply_theme(choice, s.notice is .None) }
+    opening
 }
 
-/// What `resume` needs to get back here.
+priv fn State.show_early(mut s: State, vault: hematite.vault.Vault, open: Option<hematite.path.NotePath>) needs { std.sys.Fs } {
+    let (root, note) = vault.peek(open)
+    s = s.fresh(vault)
+    s.loading = true
+    s.folders = root.folders
+    s.rows = hematite.tree.rows(hematite.index.Index.new(root.notes, []), s.folders, s.expanded)
+    if note is .Some(note) && note.text() is .Some(text) { s.doc = .Some(Doc.new(note.path, text.to_owned())) }
+    s.read_page()
+}
+
+/// What `start` needs to get back here.
 pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematite.session.Session {
     hematite.session.Session {
         vault: if s.vault is .Some(vault) { .Some(vault.root().to_owned()) } else { .None }
@@ -329,20 +372,80 @@ priv fn State.build_theme_options(s: State) -> Vec<ThemeOption> needs { std.sys.
     out
 }
 
+/// A whole vault, read and ready to show.
+pub struct Ready {
+    unread: Vec<str>
+    folders: Vec<hematite.path.FolderPath>
+    index: hematite.index.Index
+    note: Option<hematite.path.NotePath>
+    whole: hematite.graph.Graph
+    near: hematite.graph.Graph
+}
+
+pub fn Opening.read(o: Opening, cache_dir: Option<str>) -> Ready needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let listing = o.vault.load_fast(cache_dir, false, std.sys.Clock.wall())
+    let ix = hematite.index.Index.new(listing.notes, listing.files)
+    let whole = hematite.graph.Graph.whole(ix)
+    let near = hematite.graph.Graph.empty()
+    if o.note is .Some(note) && ix.id_of(note) is .Some(id) {
+        o.vault.read_texts_fast(mut ix, ix.beside(id, LINKS_FIRST))
+        near = hematite.graph.Graph.around(whole, note, NEAR_MOST)
+        let _ = near.settle()
+    }
+    Ready { unread: listing.unread, folders: listing.folders, index: ix, note: o.note.clone(), whole, near }
+}
+
+/// Shows the vault that `start` began to open.
+pub fn State.finish(mut s: State, move ready: Ready) {
+    s.loading = false
+    s.index = ready.index
+    s.folders = ready.folders
+    s.doc = .None
+    s.couldnt_read(ready.unread)
+    if ready.note is .Some(note) { s.show_note(note) }
+    s.arrange()
+    s.whole.show(ready.whole)
+    s.near.show(ready.near)
+    s.read_page()
+}
+
+priv fn State.couldnt_read(mut s: State, paths: Vec<str>) {
+    if !paths.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(paths, ", ")}.") }
+}
+
+/// Opens the note at `path` with the text in the index, if it is there.
+priv fn State.show_note(mut s: State, path: hematite.path.NotePath) {
+    if s.on_disk(path) is .Some(text) {
+        s.doc = .Some(Doc.new(path, text ?? ""))
+        s.expand_to(path.folder())
+    } else if s.index.id_of(path) is .Some(_) {
+        s.couldnt_read([path.text().to_owned()])
+    }
+}
+
 /// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
 priv fn State.load(mut s: State) needs { std.sys.Fs } {
     let .Some(vault) = s.vault.clone() else { return }
     let known = std.mem.replace(mut s.index, hematite.index.Index.empty()).notes
-    let listing = vault.load(move known)
+    let listing = vault.load(move known, false)
     s.index = hematite.index.Index.new(listing.notes, listing.files)
     s.folders = listing.folders
-    if !listing.unread.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(listing.unread, ", ")}.") }
+    s.couldnt_read(listing.unread)
+    s.read_texts()
     s.settle_doc()
     s.arrange()
     let whole = hematite.graph.Graph.whole(s.index)
     s.whole.show(whole)
     s.look_near()
     s.read_page()
+}
+
+/// Brings in the texts that show while the open note does.
+priv fn State.read_texts(mut s: State) needs { std.sys.Fs } {
+    let .Some(vault) = s.vault.clone() else { return }
+    let .Some(doc) = s.doc else { return }
+    let .Some(id) = s.index.id_of(doc.path) else { return }
+    vault.read_texts(mut s.index, s.index.beside(id, if doc.all_links { s.index.incoming[id].len() } else { LINKS_FIRST }))
 }
 
 priv fn State.settle_doc(mut s: State) {
@@ -363,7 +466,7 @@ priv fn State.look_near(mut s: State) {
 }
 
 priv fn State.read_page(mut s: State) {
-    s.page = if s.mode is .Read && s.doc is .Some(doc) { hematite.page.parse(doc.editor.text().to_owned(), s.index, doc.path) } else { [] }
+    s.page = if s.mode is .Read && s.doc is .Some(doc) { hematite.page.parse(doc.editor.text().to_owned(), s.index, doc.path, !s.loading) } else { [] }
     s.rev += 1
 }
 
@@ -438,11 +541,8 @@ priv fn State.go(mut s: State, path: hematite.path.NotePath, heading: str) needs
     s.heading = heading.clone()
     if s.doc is .Some(doc) && doc.path == path { return s.read_page() }
     if !s.leave() { return }
-    if s.on_disk(path) is .Some(text) {
-        let source = text ?? ""
-        s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
-        s.expand_to(path.folder())
-    }
+    if s.vault is .Some(vault) && s.index.id_of(path) is .Some(id) { vault.read_texts(mut s.index, [id]) }
+    s.show_note(path)
     // Leaving may have written a file, and the new note may have changed since the last look.
     s.near = hematite.graph.Pane.empty()
     s.load()
@@ -485,6 +585,7 @@ priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs 
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
     s.load()
+    vault.read_texts(mut s.index, s.index.plan(m).stuck)
     let moved = try { vault.move_linked(s.index, m, false)? } catch { why => fail Refused { why: why.message() } }
     if std.mem.take(mut s.doc) is .Some(doc) {
         doc.path = m.apply_note(doc.path)
@@ -551,6 +652,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
 }
 
 priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    // Nothing is known yet of the notes further down, so an answer now could be wrong.
+    if s.loading && !(msg is .Arrived || msg is .Dismiss || msg is .Expire { .. } || msg is .Quit) { return }
     match msg {
         .PickFolder => {
             let options = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }
@@ -624,6 +727,7 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
         }
         .AllLinks => if std.mem.take(mut s.doc) is .Some(doc) {
             s.doc = .Some(Doc { all_links: true, ..doc })
+            s.read_texts()
             s.rev += 1
         }
         .Arrived => s.heading = "",

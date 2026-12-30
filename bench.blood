@@ -20,7 +20,7 @@ priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys
     let root = temp.path()
     for note in sample(n)?.notes {
         std.sys.Fs.make_dir_all("$root/${note.path.folder().text()}")?
-        std.sys.Fs.write_atomic("$root/${note.path.text()}", note.text ?? "")?
+        std.sys.Fs.write_atomic("$root/${note.path.text()}", note.text() ?? "")?
     }
     let r = ui.app.Runner.open_headless<ui.app.Main, hematite.app.Msg>(.Retina2x)
     defer r.close()

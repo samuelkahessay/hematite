@@ -3,6 +3,9 @@ namespace hematite.window
 
 /// How often an idle window looks for outside changes.
 priv const LOOK_MS: u64 = 300
+
+/// The same while the vault is being read.
+priv const LOADING_MS: u64 = 16
 /// One layout step per frame.
 priv const TICK_MS: i64 = 16
 
@@ -98,8 +101,8 @@ priv fn place(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) -> Option<hem
 }
 
 /// Opens `folder`, or what was open last time, and runs until the user quits. The session is
-/// kept in the folder `memory`.
-pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+/// kept in the folder `memory`, and the index cache in `cache_dir`.
+pub fn run(folder: Option<str>, memory: Option<str>, cache_dir: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let last = if memory is .Some(at) { hematite.session.Session.load(at) } else { hematite.session.Session {} }
     let s = hematite.app.State.new()
     let checked_system = false
@@ -107,33 +110,58 @@ pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost
         s.system_dark = system_dark()
         checked_system = true
     }
-    if folder is .Some(path) {
-        s.open_vault(path)
-        if last.theme is .Some(choice) { s.apply_theme(choice, s.notice is .None) }
-    } else {
-        s.resume(last)
-    }
+    let opening = s.start(folder, last)
+    let frame = last.frame
+    // Watching starts before reading, so no change in between is missed.
     let eyes = watch.Watch.open(watch.Config.new())?
     defer watch.Watch.close(move eyes)
     let watched = ""
-    let frame = last.frame
-    let r = ui.app.Runner.open<ui.app.Main, hematite.app.Msg>()
-    defer r.close()
-    fonts(mut r)
-    r.set_idle_wait_ms(LOOK_MS)
-    while turn(mut r, mut s, last.frame) {
-        if place(mut r) is .Some(now) { frame = .Some(now) }
-        if !checked_system && (s.choice is .Match || (s.prompt is .Some(p) && p.ask is .Theme { .. })) {
-            s.set_system_dark(system_dark())
-            checked_system = true
+    if s.vault is .Some(vault) {
+        watched = vault.root().to_owned()
+        let _ = eyes.attach(watched)
+    }
+    // The vault is read while macOS makes the window, which takes about as long.
+    scope {
+        let ready = std.sync.Channel.new<hematite.app.Ready>(1)
+        let reader = fork { if opening is .Some(o) { let _ = ready.try_send(o.read(cache_dir)) } }
+        defer {
+            std.sync.Channel.close(ready)
+            std.tasks.Task.join_ok(move reader)
+            std.sync.Channel.release(move ready)
         }
-        let .Some(vault) = s.vault.clone() else { continue }
-        if vault.root() != watched {
-            // Folders of vaults opened earlier stay watched, and their events are ignored.
-            watched = vault.root().to_owned()
-            let _ = eyes.attach(watched)
+        let r = ui.app.Runner.open<ui.app.Main, hematite.app.Msg>()
+        defer r.close()
+        fonts(mut r)
+        // With the window made before the first turn, a vault read by then is in the first picture.
+        r.sh.clear()
+        shell(s, last.frame, mut r.sh)
+        r.reconcile_windows()
+        r.set_idle_wait_ms(if s.loading { LOADING_MS } else { LOOK_MS })
+        let stale = false
+        loop {
+            if s.loading && ready.try_recv() is .Ok(vault) {
+                s.finish(move vault)
+                r.set_idle_wait_ms(LOOK_MS)
+                r.invalidate(ui.app.MAIN)
+            }
+            if !turn(mut r, mut s, last.frame) { break }
+            if place(mut r) is .Some(now) { frame = .Some(now) }
+            if !checked_system && (s.choice is .Match || (s.prompt is .Some(p) && p.ask is .Theme { .. })) {
+                s.set_system_dark(system_dark())
+                checked_system = true
+            }
+            let .Some(vault) = s.vault.clone() else { continue }
+            if vault.root() != watched {
+                // Folders of vaults opened earlier stay watched, and their events are ignored.
+                watched = vault.root().to_owned()
+                let _ = eyes.attach(watched)
+            }
+            if changed(mut eyes, vault, !(s.choice is .Preset { .. })) { stale = true }
+            if stale && !s.loading {
+                stale = false
+                send(mut r, mut s, .DiskChanged)
+            }
         }
-        if changed(mut eyes, vault, !(s.choice is .Preset { .. })) { send(mut r, mut s, .DiskChanged) }
     }
     if memory is .Some(at) { s.session(frame).store(at)? }
     0

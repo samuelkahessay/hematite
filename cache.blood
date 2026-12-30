@@ -1,0 +1,277 @@
+/// Verified on-disk index cache stored outside the vault under `~/Library/Caches/Hematite`.
+///
+/// The cache stores only parsed link metadata and file stat fingerprints — never note text — so
+/// loading a large vault only needs `fstatat` on unchanged files and keeps unread note bodies out
+/// of memory. Any missing, damaged, old-format, or concurrently replaced cache behaves identically
+/// to having no cache.
+namespace hematite.cache
+
+priv const MAGIC: [u8; 8] = ['H', 'M', 'T', 'C', 'A', 'C', 'H', '1']
+priv const HASH_SEED: u64 = 0x484d_5443_4143_4831u64
+priv const COARSE_MARGIN_NS: i64 = 2_000_000_000i64
+priv const NS_PER_SEC: i64 = 1_000_000_000i64
+
+/// One cached note's stat fingerprint and scanned links.
+pub struct Entry {
+    pub len: u64
+    pub modified: std.time.Timestamp
+    pub changed: std.time.Timestamp
+    pub inode: u64
+    pub inode_hi: u64
+    pub dev: u64
+    pub mode: u16
+    pub utf8: bool
+    pub links: Vec<hematite.links.Link>
+}
+
+pub struct Cache {
+    /// Wall-clock timestamp captured before the vault scan that built this cache began.
+    pub snapshot: std.time.Timestamp
+    pub entries: Map<str, Entry>
+}
+
+pub fn Cache.empty() -> Cache {
+    Cache { snapshot: std.time.Timestamp { ns: 0 }, entries: Map.new() }
+}
+
+/// The cache file path for `vault_root` inside `cache_dir`. Never inside the vault itself.
+pub fn file_path(cache_dir: str, vault_root: view str) -> str {
+    let bytes: [u8] = vault_root
+    let h = std.hash.xxh64(bytes, HASH_SEED)
+    let name = std.text.Builder.with_capacity(cache_dir.len + 24)
+    name.push_str(cache_dir)
+    if !std.text.ends_with(cache_dir, "/") { name.push_str("/") }
+    name.push_hex(h, 16, .Lower)
+    name.push_str(".cache")
+    name.finish()
+}
+
+/// Returns the cached entry for `path` only when `seen` proves the file on disk is the exact
+/// same version that was cached, and could not have been rewritten within the same timestamp tick.
+///
+/// Why this is safe:
+/// 1. Symlinks are never cached (`seen.kind` must be `.File`), so retargeting a symlink cannot hit.
+/// 2. Virtual or minimal filesystems without real inodes or ctimes (`inode == 0` or `changed.ns == 0`)
+///    never hit the cache.
+/// 3. Correctness does not rest on modification time alone: `len`, `modified`, `changed` (POSIX
+///    `st_ctimespec`), `inode`, `inode_hi`, `dev`, and `mode` must all match. Overwriting a file in
+///    place with the same size and restoring `mtime` via `utimensat`/`touch` still advances `changed`
+///    (which user space cannot set backwards); atomic replacement changes both `inode` and `changed`.
+/// 4. Racy-clean guard (same rule as Git's index): `snapshot` is captured before the vault walk
+///    begins. An entry whose `changed` is at or after `snapshot` is never trusted, preventing a write
+///    in the same tick as the cache scan from being masked. If `changed` sits on a whole-second
+///    boundary (possible 1-second coarse filesystem timestamps), a 2-second margin is required.
+/// 5. Saves and renames never rely on cached data: `Vault.save` always verifies the real file bytes
+///    on disk before and during the atomic swap, and opening a note reads its text from disk.
+pub fn Cache.lookup(c: Cache, path: view str, seen: std.sys.Stat) -> Option<view Entry> {
+    if !(seen.kind is .File) { return .None }
+    if seen.inode == 0 || seen.changed.ns <= 0 || c.snapshot.ns <= 0 { return .None }
+    let .Some(entry) = c.entries.get_view_str(path) else { return .None }
+    if entry.len != seen.len
+        || entry.modified != seen.modified
+        || entry.changed != seen.changed
+        || entry.inode != seen.inode
+        || entry.inode_hi != seen.inode_hi
+        || entry.dev != seen.dev
+        || entry.mode != seen.mode
+    { return .None }
+    if !is_racy_safe(entry.changed, c.snapshot) { return .None }
+    .Some(entry)
+}
+
+priv fn is_racy_safe(changed: std.time.Timestamp, snapshot: std.time.Timestamp) -> bool {
+    if changed.ns <= 0 || snapshot.ns <= 0 || changed.ns >= snapshot.ns { return false }
+    if changed.ns % NS_PER_SEC == 0 {
+        return snapshot.ns - changed.ns >= COARSE_MARGIN_NS
+    }
+    true
+}
+
+/// Loads the cache for `vault_root` from `cache_dir`. Any error or corruption returns an empty cache.
+pub fn load(cache_dir: str, vault_root: view str) -> Cache needs { std.sys.Fs } {
+    let path = file_path(cache_dir, vault_root)
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return Cache.empty() }
+    decode(raw.view_of(), vault_root) ?? Cache.empty()
+}
+
+/// Writes `notes` into `cache_dir` atomically via a unique sibling temp file and rename.
+/// Returns false if writing fails so a read-only or unavailable cache directory behaves like no cache.
+pub fn save(cache_dir: str, vault_root: view str, snapshot: std.time.Timestamp, notes: Vec<hematite.index.Note>) -> bool needs { std.sys.Fs } {
+    if snapshot.ns <= 0 { return false }
+    let bytes = encode(vault_root, snapshot, notes)
+    let path = file_path(cache_dir, vault_root)
+    try {
+        std.sys.Fs.make_dir_all(cache_dir)?
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn style_tag(s: hematite.links.Style) -> u8 {
+    match s {
+        .Wiki => 0u8,
+        .Inline { angle: false } => 1u8,
+        .Inline { angle: true } => 2u8,
+        .Definition { angle: false } => 3u8,
+        .Definition { angle: true } => 4u8,
+    }
+}
+
+priv fn decode_style(tag: u8) -> Option<hematite.links.Style> {
+    match tag {
+        0u8 => .Some(.Wiki),
+        1u8 => .Some(.Inline { angle: false }),
+        2u8 => .Some(.Inline { angle: true }),
+        3u8 => .Some(.Definition { angle: false }),
+        4u8 => .Some(.Definition { angle: true }),
+        _ => .None,
+    }
+}
+
+priv fn push_str_len(mut b: std.bytes.Bytes, s: view str) {
+    let raw: [u8] = s
+    b.push_u32_le(raw.len.to_u32())
+    b.push_bytes(raw)
+}
+
+/// Whether the cache remembers `note`. It leaves out links to files elsewhere, and disks that
+/// don't say when a file changed.
+pub fn keeps(note: hematite.index.Note) -> bool {
+    let .Some(seen) = note.seen else { return false }
+    seen.kind is .File && seen.inode != 0 && seen.changed.ns > 0
+}
+
+pub fn encode(vault_root: view str, snapshot: std.time.Timestamp, notes: Vec<hematite.index.Note>) -> std.bytes.Bytes {
+    let count: u64 = 0
+    for note in notes {
+        if keeps(note) { count += 1 }
+    }
+    let out = std.bytes.Bytes.with_capacity(64 + count * 192)
+    for ch in MAGIC { out.push_byte(ch) }
+    out.push_u64_le(snapshot.ns.to_u64())
+    push_str_len(mut out, vault_root)
+    out.push_u32_le(count.to_u32())
+    for note in notes {
+        let .Some(st) = note.seen else { continue }
+        if !keeps(note) { continue }
+        push_str_len(mut out, note.path.text())
+        out.push_u64_le(st.len)
+        out.push_u64_le(st.modified.ns.to_u64())
+        out.push_u64_le(st.changed.ns.to_u64())
+        out.push_u64_le(st.inode)
+        out.push_u64_le(st.inode_hi)
+        out.push_u64_le(st.dev)
+        out.push_u16_le(st.mode)
+        out.push_byte(if note.body is .NotText { 0u8 } else { 1u8 })
+        out.push_u32_le(note.links.len().to_u32())
+        for link in note.links {
+            out.push_byte(style_tag(link.style))
+            out.push_byte(if link.embed { 1u8 } else { 0u8 })
+            out.push_u64_le(link.span.start)
+            out.push_u64_le(link.span.end)
+            out.push_u64_le(link.label.start)
+            out.push_u64_le(link.label.end)
+            out.push_u64_le(link.path.start)
+            out.push_u64_le(link.path.end)
+            push_str_len(mut out, link.target)
+            push_str_len(mut out, link.heading)
+        }
+    }
+    let checksum = std.hash.xxh64(out.view_of(), HASH_SEED)
+    out.push_u64_le(checksum)
+    out
+}
+
+@derive(Copy)
+priv struct Reader {
+    at: u64
+    end: u64
+}
+
+priv fn Reader.take(mut r: Reader, n: u64) -> Option<u64> {
+    if n > r.end - r.at { return .None }
+    let start = r.at
+    r.at += n
+    .Some(start)
+}
+
+priv fn Reader.u8(mut r: Reader, b: [u8]) -> Option<u8> {
+    let at = r.take(1)?
+    .Some(b[at])
+}
+
+priv fn Reader.u16(mut r: Reader, b: [u8]) -> Option<u16> {
+    let at = r.take(2)?
+    .Some(std.bytes.load_u16_le(b, at))
+}
+
+priv fn Reader.u32(mut r: Reader, b: [u8]) -> Option<u32> {
+    let at = r.take(4)?
+    .Some(std.bytes.load_u32_le(b, at))
+}
+
+priv fn Reader.u64(mut r: Reader, b: [u8]) -> Option<u64> {
+    let at = r.take(8)?
+    .Some(std.bytes.load_u64_le(b, at))
+}
+
+priv fn Reader.i64(mut r: Reader, b: [u8]) -> Option<i64> {
+    let at = r.take(8)?
+    .Some(std.bytes.load_i64_le(b, at))
+}
+
+priv fn Reader.str(mut r: Reader, b: [u8]) -> Option<str> {
+    let len = r.u32(b)?.to_u64()
+    let at = r.take(len)?
+    try { .Some(std.bytes.to_str(b[at..at + len])?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn valid_span(s: hematite.links.Span, file_len: u64) -> bool {
+    s.start <= s.end && s.end <= file_len
+}
+
+pub fn decode(raw: [u8], vault_root: view str) -> Option<Cache> {
+    // Minimum size: 8 magic + 8 snapshot + 4 root_len + 4 count + 8 checksum = 32 bytes.
+    if raw.len < 32 { return .None }
+    for i in 0..8u64 { if raw[i] != MAGIC[i] { return .None } }
+    let payload_end = raw.len - 8
+    let want_sum = std.bytes.load_u64_le(raw, payload_end)
+    if std.hash.xxh64(raw[0..payload_end], HASH_SEED) != want_sum { return .None }
+
+    let r = Reader { at: 8, end: payload_end }
+    let snapshot = std.time.Timestamp { ns: r.i64(raw)? }
+    let root = r.str(raw)?
+    if root != vault_root { return .None }
+    let count = r.u32(raw)?.to_u64()
+    let entries: Map<str, Entry> = Map.new()
+    for _ in 0..count {
+        let path = r.str(raw)?
+        let len = r.u64(raw)?
+        let modified = std.time.Timestamp { ns: r.i64(raw)? }
+        let changed = std.time.Timestamp { ns: r.i64(raw)? }
+        let inode = r.u64(raw)?
+        let inode_hi = r.u64(raw)?
+        let dev = r.u64(raw)?
+        let mode = r.u16(raw)?
+        let utf8_byte = r.u8(raw)?
+        if utf8_byte > 1u8 { return .None }
+        let utf8 = utf8_byte == 1u8
+        let link_count = r.u32(raw)?.to_u64()
+        let links: Vec<hematite.links.Link> = Vec.with_capacity(link_count)
+        for _ in 0..link_count {
+            let style = decode_style(r.u8(raw)?)?
+            let embed_byte = r.u8(raw)?
+            if embed_byte > 1u8 { return .None }
+            let span = hematite.links.Span { start: r.u64(raw)?, end: r.u64(raw)? }
+            let label = hematite.links.Span { start: r.u64(raw)?, end: r.u64(raw)? }
+            let lpath = hematite.links.Span { start: r.u64(raw)?, end: r.u64(raw)? }
+            if !valid_span(span, len) || !valid_span(label, len) || !valid_span(lpath, len) { return .None }
+            let target = r.str(raw)?
+            let heading = r.str(raw)?
+            links.push(hematite.links.Link { style, embed: embed_byte == 1u8, span, label, path: lpath, target, heading })
+        }
+        entries.insert(path, Entry { len, modified, changed, inode, inode_hi, dev, mode, utf8, links })
+    }
+    if r.at != r.end { return .None }
+    .Some(Cache { snapshot, entries })
+}

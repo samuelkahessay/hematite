@@ -56,7 +56,7 @@ test "a second load picks up changes and keeps the rest" {
         std.sys.Fs.write_atomic("$root/d.md", "four")?
         let second = v.load(first.notes)
         assert note_paths(second) == ["a.md", "b.md", "d.md"]
-        let texts = [(n.text ?? "").clone() for n in second.notes]
+        let texts = [(n.text() ?? "").to_owned() for n in second.notes]
         texts.sort()
         assert texts == ["TWO", "four", "one"]
     }
@@ -70,7 +70,7 @@ test "a note that is not UTF-8 has no text and is never written" {
         let bytes: Vec<u8> = [0x66, 0xff, 0xfe, 0x0a]
         std.sys.Fs.write("$root/raw.md", bytes)?
         let v = Vault.open(root)?
-        assert v.load([]).notes[0].text is .None
+        assert v.load([]).notes[0].body is .NotText
         assert v.save(note("raw.md")?, "", "mine")? == .Changed
         assert std.sys.Fs.read("$root/raw.md")? == bytes
     }
@@ -164,7 +164,7 @@ test "nothing is written through a symlink" {
         let saved = try { let _ = v.save(note("o.md")?, "outside", "x")?; "" } catch { Trouble.Linked { path } => path, _ => ? }
         assert saved == "o.md"
         // A linked file still reads.
-        let texts = [(n.text ?? "").clone() for n in v.load([]).notes]
+        let texts = [(n.text() ?? "").to_owned() for n in v.load([]).notes]
         texts.sort()
         assert texts == ["a", "outside"]
         assert std.sys.Fs.list(outside.path())?.len() == 1
@@ -318,5 +318,32 @@ test "a save keeps the file's tags, permissions and creation date" {
         assert sh(about, file)? == before
         assert sh("find \"$1\" -newermt '2021-01-01'", file)? == file
         assert std.sys.Fs.list(temp.path())?.len() == 1
+    }
+}
+
+test "a cached note that can no longer be read is named when a rename needs it" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = filled([("Hub.md", "# Hub"), ("Far.md", "A first line.\nThen a link to [[Hub]].")])?
+        defer temp.close_quiet()
+        let store = filled([])?
+        defer store.close_quiet()
+        let v = Vault.open(temp.path())?
+        let known = v.load([]).notes
+        // A cache that matches a file it can't read stands for one whose reading fails later, such
+        // as a file that iCloud has taken off this Mac.
+        let _ = sh("chmod 000 \"$1/Far.md\"", temp.path())?
+        for i in 0..known.len() { known[i].seen = .Some(std.sys.Fs.lstat(temp.join(known[i].path.text().to_owned())?)?) }
+        let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 3_000_000_000 }
+        assert hematite.cache.save(store.path(), v.root(), later, known)
+
+        let listing = v.load_fast(.Some(store.path()), false, std.sys.Clock.wall())
+        assert listing.cache_hits == 2 && listing.unread.is_empty()
+        let ix = hematite.index.Index.new(listing.notes, listing.files)
+        // Its line can't show, which must not stop the note it links to from showing.
+        assert ix.notes[0].around(0) == ""
+        let m = hematite.index.Move.Note { from: note("Hub.md")?, to: note("Home.md")? }
+        v.read_texts_fast(mut ix, ix.plan(m).stuck)
+        let moved = v.move_linked(ix, m, true)?
+        assert moved.failed == ["Far.md"] && moved.changed.is_empty()
     }
 }
