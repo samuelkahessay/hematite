@@ -68,10 +68,18 @@ test "a held node follows the pointer and its neighbours come along" {
 
 test "the local graph is the note, its neighbours, and the links among them" {
     let whole = Graph.whole(index_of([("a.md", "[[b]] [[c]]"), ("b.md", "[[c]] [[far]]"), ("c.md", ""), ("far.md", "[[gone]]")])?)
-    let g = Graph.around(whole, vein.path.NotePath.parse("a.md")?)
+    let g = Graph.around(whole, vein.path.NotePath.parse("a.md")?, 9)
     assert [n.title.clone() for n in g.nodes] == ["a", "b", "c"]
     assert g.edges.len() == 3
-    assert Graph.around(whole, vein.path.NotePath.parse("nope.md")?).nodes.is_empty()
+    assert Graph.around(whole, vein.path.NotePath.parse("nope.md")?, 9).nodes.is_empty()
+}
+
+test "a crowded local graph keeps the best-linked neighbours" {
+    let whole = Graph.whole(index_of([("a.md", ""), ("b.md", "[[hub]]"), ("c.md", "[[hub]] [[a]]"), ("hub.md", ""), ("z.md", "[[hub]] [[a]]")])?)
+    let g = Graph.around(whole, vein.path.NotePath.parse("hub.md")?, 2)
+    assert [n.title.clone() for n in g.nodes] == ["c", "hub", "z"]
+    assert g.edges.len() == 2
+    assert g.nodes[1].degree == 3
 }
 
 test "a changed vault keeps nodes where they were" {

@@ -26,6 +26,8 @@ pub struct Doc {
     pub editor: vein.editor.Editor
     /// The file's text that the edits started from.
     pub base: str
+    /// Whether every link to this note is listed, however many there are.
+    pub all_links: bool = false
 }
 
 /// A question the user is answering.
@@ -106,6 +108,7 @@ pub enum Msg {
     KeepMine
     UseDisk
     CloseNote
+    AllLinks
     /// The page is where the followed link asked.
     Arrived
     Ask { ask: Ask }
@@ -125,9 +128,9 @@ pub enum Msg {
 }
 
 priv const AUTOSAVE_MS: i64 = 800
-/// Up to this many notes, the graph beside a note is laid out before it is shown, so opening a
-/// note sets nothing in motion.
-priv const AT_REST: u64 = 600
+/// The most neighbours the graph beside a note shows. This few can be laid out before they are
+/// shown, so opening a note sets nothing in motion.
+priv const NEAR_MOST: u64 = 300
 
 pub fn State.new() -> State {
     State { index: vein.index.Index.empty(), expanded: Set.new(), whole: vein.graph.Pane.empty(), near: vein.graph.Pane.empty() }
@@ -220,9 +223,9 @@ priv fn State.settle_doc(mut s: State) {
 priv fn State.arrange(mut s: State) { s.rows = vein.tree.rows(s.index, s.folders, s.expanded) }
 
 priv fn State.look_near(mut s: State) {
-    let near = if s.doc is .Some(doc) { vein.graph.Graph.around(s.whole.graph, doc.path) } else { vein.graph.Graph.empty() }
+    let near = if s.doc is .Some(doc) { vein.graph.Graph.around(s.whole.graph, doc.path, NEAR_MOST) } else { vein.graph.Graph.empty() }
     s.near.show(near)
-    if s.near.graph.nodes.len() <= AT_REST { let _ = s.near.graph.settle() }
+    let _ = s.near.graph.settle()
 }
 
 priv fn State.read_page(mut s: State) {
@@ -483,6 +486,10 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
         .CloseNote => if s.leave() {
             s.doc = .None
             s.load()
+        }
+        .AllLinks => if std.mem.take(mut s.doc) is .Some(doc) {
+            s.doc = .Some(Doc { all_links: true, ..doc })
+            s.rev += 1
         }
         .Arrived => s.heading = "",
         .Ask { ask } => {

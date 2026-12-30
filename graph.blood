@@ -107,17 +107,20 @@ pub fn Graph.whole(ix: vein.index.Index) -> Graph {
     Graph.place(nodes, edges)
 }
 
-/// The note at `path`, its neighbours, and the links among them.
-pub fn Graph.around(whole: Graph, path: vein.path.NotePath) -> Graph {
+/// The note at `path`, its `most` best-linked neighbours, and the links among them.
+pub fn Graph.around(whole: Graph, path: vein.path.NotePath, most: u64) -> Graph {
     let .Some(center) = whole.find(path) else { return Graph.empty() }
     let near = whole.neighbours(center)
+    let picks: Vec<u64> = [i for i in 0..whole.nodes.len() if near[i] && i != center]
+    picks.sort_by { a, b => (whole.nodes[b].degree, a).cmp((whole.nodes[a].degree, b)) }
+    picks.truncate(most)
+    picks.push(center)
+    picks.sort()
     let ids: Vec<Option<u64>> = [.None for _ in 0..whole.nodes.len()]
     let nodes: Vec<Node> = []
-    for i in 0..whole.nodes.len() {
-        if i == center || near[i] {
-            ids[i] = .Some(nodes.len())
-            nodes.push(whole.nodes[i].clone())
-        }
+    for i in picks {
+        ids[i] = .Some(nodes.len())
+        nodes.push(whole.nodes[i].clone())
     }
     let edges: Vec<Edge> = []
     for edge in whole.edges {

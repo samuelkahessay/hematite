@@ -116,6 +116,25 @@ test "clicking the tree and links moves between notes" {
     }
 }
 
+test "a note many others link to lists the first links until asked for all" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let files = [("Note ${100 + i}.md", "See [[Hub]], line $i.
+") for i in 0..320]
+        files.push(("Hub.md", "Busy.
+"))
+        let st = stage(files)?
+        defer st.temp.close_quiet()
+        st.click("Hub")?
+        assert st.shows("Linked from 320 notes") && st.shows("The 300 most linked of 320")
+        assert st.shows("See [[Hub]], line 99.") && !st.shows("See [[Hub]], line 100.")
+        assert !st.s.is_moving()
+        let list = st.find("Linked from 320 notes")?
+        st.input(.Wheel { x: list.x + 5.0, y: list.y + 5.0, dx: 0.0, dy: 100_000.0 })
+        st.click("Show all 320 links")?
+        assert st.shows("See [[Hub]], line 319.") && !st.shows("Show all 320 links")
+    }
+}
+
 test "a link to a heading scrolls to it" {
     provide { std.sys.Host, ui.desktop.Host.Memory } {
         let long = std.text.join(["Paragraph $i.\n" for i in 0..60], "\n")

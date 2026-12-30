@@ -231,27 +231,34 @@ priv fn bar(mut v: ui.View<vein.app.Msg>, text: str, yes: str, move on_yes: vein
     }
 }
 
+/// Links to the open note listed before the user asks for all of them.
+priv const LINKS_FIRST: u64 = 100
+
 /// The local graph and the notes that link here.
 priv fn links_panel(mut v: ui.View<vein.app.Msg>, s: vein.app.State) {
     let .Some(doc) = s.doc else { return }
     let side = v.style(ui.Style { bg: .Some(vein.look.SIDE) })
     v.col("links", ui.Box { w: .Fixed { pt: vein.look.PANEL_W }, h: .Fill, style: side }) { mut v =>
         graph(mut v, "near", "Notes around this one", .Near, s.near, s.near.graph.find(doc.path), vein.graph.Size { w: vein.look.PANEL_W, h: vein.look.LOCAL_GRAPH_H })
+        let shown = std.num.max(s.near.graph.nodes.len(), 1) - 1
+        let all = if s.near.graph.find(doc.path) is .Some(node) { s.near.graph.nodes[node].degree } else { 0 }
+        if all > shown { v.row("most", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v => styled(mut v, "text", "The $shown most linked of $all", vein.look.SOFT, 11.0) } }
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(vein.look.LINE) }) })
         v.scroll("back ${doc.path.text()}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col_rev("list", s.rev, ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 14.0), gap: 4.0 }) { mut v => backlinks(mut v, s.index, doc.path) }
+            v.col_rev("list", s.rev, ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 14.0), gap: 4.0 }) { mut v => backlinks(mut v, s.index, doc) }
         }
     }
 }
 
-priv fn backlinks(mut v: ui.View<vein.app.Msg>, ix: vein.index.Index, path: vein.path.NotePath) {
-    let links: Vec<vein.index.LinkAt> = if ix.id_of(path) is .Some(id) { ix.incoming[id].clone() } else { [] }
+priv fn backlinks(mut v: ui.View<vein.app.Msg>, ix: vein.index.Index, doc: vein.app.Doc) {
+    let links: Vec<vein.index.LinkAt> = if ix.id_of(doc.path) is .Some(id) { ix.incoming[id].clone() } else { [] }
     let count: u64 = 0
     for i in 0..links.len() { if i == 0 || links[i].note != links[i - 1].note { count += 1 } }
     let title = match count { 0 => "No other note links here", 1 => "Linked from 1 note", _ => "Linked from $count notes" }
     styled(mut v, "title", title, if count == 0 { vein.look.SOFT } else { vein.look.TEXT }, 12.0, ui.FACE_SEMIBOLD)
     v.describe_heading()
-    for i in 0..links.len() {
+    let first = if doc.all_links { links.len() } else { std.num.min(links.len(), LINKS_FIRST) }
+    for i in 0..first {
         let from = ix.notes[links[i].note]
         // Two links on one line of the same note would only repeat it.
         let context = vein.index.context(from.text ?? "", from.links[links[i].link].span)
@@ -263,6 +270,7 @@ priv fn backlinks(mut v: ui.View<vein.app.Msg>, ix: vein.index.Index, path: vein
             styled(mut v, "context", clipped(context), vein.look.SOFT, 12.0)
         }
     }
+    if first < links.len() { button(mut v, "all", "Show all ${links.len()} links", false, .AllLinks) }
 }
 
 /// Enough of a long line to tell what it is about.
