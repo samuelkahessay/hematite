@@ -309,3 +309,82 @@ pub fn Graph.hit(g: Graph, c: Camera, size: Size, pointer: Point) -> Option<u64>
     }
     best
 }
+
+/// A graph on show: where the camera is and what the pointer is doing.
+pub struct Pane {
+    pub graph: Graph
+    /// `.None` keeps the whole graph in view until the user pans or zooms.
+    priv camera: Option<Camera> = .None
+    pub hover: Option<u64> = .None
+    priv grab: Option<Grab> = .None
+}
+
+/// What a pressed pointer holds.
+@derive(Copy)
+priv enum Grab {
+    /// A node that has not been dragged far enough to tell a drag from a click.
+    Click { node: u64, from: Point }
+    Node { node: u64 }
+    View { last: Point }
+}
+
+/// What the pointer did, in view points.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Press { at: Point }
+    Point { at: Point }
+    Release
+    Leave
+    Zoom { at: Point, factor: f32 }
+    Pan { dx: f32, dy: f32 }
+}
+
+priv const CLICK_SLACK: f32 = 3.0
+
+pub fn Pane.empty() -> Pane { Pane { graph: Graph.empty() } }
+
+pub fn Pane.view(p: Pane, size: Size) -> Camera { p.camera ?? Camera.fit(p.graph, size) }
+
+/// Shows `next` in place of the current graph, keeping shared nodes where they are.
+pub fn Pane.show(mut p: Pane, move next: Graph) {
+    next.carry(p.graph)
+    p.graph = next
+    p.hover = .None
+    p.grab = .None
+}
+
+/// Applies `act` and returns the node it clicked.
+pub fn Pane.apply(mut p: Pane, size: Size, act: Act) -> Option<u64> {
+    let camera = p.view(size)
+    match act {
+        .Press { at } => {
+            p.hover = p.graph.hit(camera, size, at)
+            p.grab = .Some(if p.hover is .Some(node) { .Click { node, from: at } } else { .View { last: at } })
+        }
+        .Point { at } => match p.grab {
+            .None => p.hover = p.graph.hit(camera, size, at),
+            .Some(.Click { node, from }) => {
+                if std.f32.abs(at.x - from.x) + std.f32.abs(at.y - from.y) > CLICK_SLACK {
+                    p.grab = .Some(.Node { node })
+                    p.graph.hold = .Some(Hold { node, at: camera.to_graph(size, at) })
+                    p.camera = .Some(camera)
+                }
+            }
+            .Some(.Node { node }) => p.graph.hold = .Some(Hold { node, at: camera.to_graph(size, at) }),
+            .Some(.View { last }) => {
+                p.camera = .Some(camera.pan(at.x - last.x, at.y - last.y))
+                p.grab = .Some(.View { last: at })
+            }
+        }
+        .Release => {
+            let clicked: Option<u64> = if p.grab is .Some(.Click { node, .. }) { .Some(node) } else { .None }
+            p.grab = .None
+            p.graph.hold = .None
+            return clicked
+        }
+        .Leave => if p.grab is .None { p.hover = .None }
+        .Zoom { at, factor } => p.camera = .Some(camera.zoom_at(size, at, factor)),
+        .Pan { dx, dy } => p.camera = .Some(camera.pan(dx, dy)),
+    }
+    .None
+}

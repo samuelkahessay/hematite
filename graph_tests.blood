@@ -109,3 +109,34 @@ test "fit shows every node and hit finds the one under the pointer" {
     }
     assert g.hit(c, size, Point { x: -50.0, y: -50.0 }) is .None
 }
+
+/// Where the first node is drawn.
+priv fn place(p: Pane, size: Size) -> Point { p.view(size).to_view(size, Point { x: p.graph.x[0], y: p.graph.y[0] }) }
+
+test "a click opens a node, a drag moves it, and dragging the background pans" {
+    let ix = vein.index.Index.new([vein.index.Note.new(vein.path.NotePath.parse("a.md")?, .Some("[[b]]")), vein.index.Note.new(vein.path.NotePath.parse("b.md")?, .Some(""))], [])
+    let size = Size { w: 400.0, h: 300.0 }
+    let pane = Pane.empty()
+    pane.show(Graph.whole(ix))
+    let _ = pane.graph.settle()
+    let start = place(pane, size)
+
+    assert pane.apply(size, .Press { at: start }) is .None
+    assert pane.apply(size, .Release) == .Some(0)
+
+    let far = Point { x: start.x + 60.0, y: start.y + 40.0 }
+    let _ = pane.apply(size, .Press { at: start })
+    let _ = pane.apply(size, .Point { at: far })
+    pane.graph.step()
+    assert std.f32.abs(place(pane, size).x - far.x) < 0.5
+    assert pane.apply(size, .Release) is .None
+    assert pane.graph.hold is .None
+
+    let _ = pane.graph.settle()
+    let before = place(pane, size)
+    let _ = pane.apply(size, .Press { at: Point { x: 2.0, y: 2.0 } })
+    let _ = pane.apply(size, .Point { at: Point { x: 12.0, y: 22.0 } })
+    let _ = pane.apply(size, .Release)
+    assert std.f32.abs(place(pane, size).x - before.x - 10.0) < 0.01
+    assert std.f32.abs(place(pane, size).y - before.y - 20.0) < 0.01
+}
