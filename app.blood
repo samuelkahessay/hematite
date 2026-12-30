@@ -89,6 +89,9 @@ pub struct State {
     pub near: hematite.graph.Pane
     pub prompt: Option<Prompt> = .None
     pub notice: Option<Notice> = .None
+    pub choice: hematite.theme.Choice
+    pub theme: hematite.theme.Theme
+    pub system_dark: bool = true
     /// Counts changes to the page, the tree and the links, so unchanged parts are not drawn again.
     pub rev: u64 = 0
 }
@@ -133,7 +136,14 @@ priv const AUTOSAVE_MS: i64 = 800
 priv const NEAR_MOST: u64 = 300
 
 pub fn State.new() -> State {
-    State { index: hematite.index.Index.empty(), expanded: Set.new(), whole: hematite.graph.Pane.empty(), near: hematite.graph.Pane.empty() }
+    State {
+        index: hematite.index.Index.empty()
+        expanded: Set.new()
+        whole: hematite.graph.Pane.empty()
+        near: hematite.graph.Pane.empty()
+        choice: hematite.theme.Choice.default()
+        theme: hematite.theme.Theme.default()
+    }
 }
 
 /// The file's text in the last look at the vault: `.None` when there is no file, and
@@ -173,7 +183,7 @@ priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice
 pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     if !s.leave() { return }
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
-    s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, ..State.new() }
+    s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, choice: s.choice.clone(), theme: s.theme.clone(), system_dark: s.system_dark, ..State.new() }
     s.load()
 }
 

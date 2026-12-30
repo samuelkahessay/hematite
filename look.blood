@@ -1,18 +1,5 @@
-/// Colours, type and sizes, in one place.
+/// Type and sizes, in one place. Colours live in `hematite.theme.Theme`.
 namespace hematite.look
-
-pub const GROUND: ui.Color = ui.Color.from_rgb(0x151817, 1.0)
-pub const SIDE: ui.Color = ui.Color.from_rgb(0x1a1e1c, 1.0)
-pub const RAISED: ui.Color = ui.Color.from_rgb(0x242a27, 1.0)
-pub const LINE: ui.Color = ui.Color.from_rgb(0x2a312e, 1.0)
-pub const TEXT: ui.Color = ui.Color.from_rgb(0xdde4df, 1.0)
-pub const SOFT: ui.Color = ui.Color.from_rgb(0x9ca8a1, 1.0)
-pub const FAINT: ui.Color = ui.Color.from_rgb(0x6b7771, 1.0)
-/// Leaf green, for links, focus and the open note.
-pub const ACCENT: ui.Color = ui.Color.from_rgb(0x8cc7a1, 1.0)
-/// Ochre, for notes that do not exist yet and for conflicts.
-pub const MISSING: ui.Color = ui.Color.from_rgb(0xd9b06e, 1.0)
-pub const DANGER: ui.Color = ui.Color.from_rgb(0xe58d80, 1.0)
 
 /// Faces `main` registers beyond the built-in ones.
 pub const ITALIC: u8 = 16

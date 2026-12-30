@@ -6,7 +6,7 @@ priv const LABEL_W: f32 = 190.0
 priv const LABEL_MAX: u64 = 30
 
 /// The graph in a box of `size`. `current` is the open note's node.
-pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hematite.app.Which, pane: hematite.graph.Pane, current: Option<u64>, size: hematite.graph.Size) {
+pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hematite.app.Which, pane: hematite.graph.Pane, current: Option<u64>, size: hematite.graph.Size, t: hematite.theme.Theme) {
     let g = pane.graph
     let camera = pane.view(size)
     let near = if pane.hover is .Some(node) && node < g.nodes.len() { g.neighbours(node) } else { [] }
@@ -17,14 +17,14 @@ pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hemat
     v.stack(key, whole) { mut v =>
         v.stack("edges", ui.Box.fill()) { mut v =>
             v.decorative()
-            v.tris(edge_tris(g, at, pane.hover, camera.zoom))
+            v.tris(edge_tris(g, at, pane.hover, camera.zoom, t))
         }
         v.stack("nodes", ui.Box.fill()) { mut v =>
             v.decorative()
             for i in 0..g.nodes.len() {
                 let lit = near.is_empty() || near[i]
                 let r = camera.dot(g.nodes[i].degree)
-                let _ = v.paint_rect(node_mark(g.nodes[i], at[i], r, current == .Some(i), pane.hover == .Some(i), if lit { 1.0 } else { DIMMED }))
+                let _ = v.paint_rect(node_mark(g.nodes[i], at[i], r, current == .Some(i), pane.hover == .Some(i), if lit { 1.0 } else { DIMMED }, t))
             }
         }
         v.stack("labels", ui.Box.fill()) { mut v =>
@@ -35,7 +35,7 @@ pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hemat
                 if shown < 0.05 || at[i].x < 0.0 || at[i].y < 0.0 || at[i].x > size.w || at[i].y > size.h { continue }
                 let font = ui.Font.sized(11.0, if strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                 font.align = .Center
-                let ink = if g.nodes[i].missing { hematite.look.MISSING } else if strong { hematite.look.TEXT } else { hematite.look.SOFT }
+                let ink = if g.nodes[i].missing { t.missing } else if strong { t.text } else { t.soft }
                 let below = at[i].y + camera.dot(g.nodes[i].degree) + 3.0
                 let _ = v.paint_text(short(g.nodes[i].title), ui.PaintText { at: ui.Rect.new(at[i].x - LABEL_W / 2.0, below, LABEL_W, 16.0), color: ink.with_alpha(shown), font })
             }
@@ -65,14 +65,14 @@ pub fn graph(mut v: ui.View<hematite.app.Msg>, key: str, name: str, which: hemat
 }
 
 /// One thin quad per edge, as two triangles.
-priv fn edge_tris(g: hematite.graph.Graph, at: Vec<hematite.graph.Point>, hover: Option<u64>, zoom: f32) -> Vec<ui.engine.TriInst> {
+priv fn edge_tris(g: hematite.graph.Graph, at: Vec<hematite.graph.Point>, hover: Option<u64>, zoom: f32, t: hematite.theme.Theme) -> Vec<ui.engine.TriInst> {
     let out: Vec<ui.engine.TriInst> = Vec.with_capacity(g.edges.len() * 2)
     let half = std.f32.clamp(0.55 * std.f32.sqrt(zoom), 0.4, 1.0)
     for edge in g.edges {
         let (a, b) = (at[edge.a], at[edge.b])
         let lit = hover is .Some(node) && (edge.a == node || edge.b == node)
-        let ink = if lit { hematite.look.ACCENT } else { hematite.look.SOFT }
-        let alpha: f32 = if lit { 0.85 } else if hover is .None { 0.32 } else { 0.10 }
+        let ink = if lit { t.accent } else { t.soft }
+        let alpha: f32 = if lit { 0.85 } else if hover is .None { if t.dark { 0.32 } else { 0.45 } } else { 0.10 }
         let (dx, dy) = (b.x - a.x, b.y - a.y)
         let length = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
         let (nx, ny) = (-dy / length * half, dx / length * half)
@@ -84,19 +84,17 @@ priv fn edge_tris(g: hematite.graph.Graph, at: Vec<hematite.graph.Point>, hover:
 }
 
 /// A note is a filled dot. A missing note is a hollow ring.
-priv fn node_mark(node: hematite.graph.Node, at: hematite.graph.Point, r: f32, current: bool, hovered: bool, alpha: f32) -> ui.PaintRect {
+priv fn node_mark(node: hematite.graph.Node, at: hematite.graph.Point, r: f32, current: bool, hovered: bool, alpha: f32, t: hematite.theme.Theme) -> ui.PaintRect {
     let grown = if hovered { r + 1.5 } else { r }
-    let ink = if node.missing { hematite.look.MISSING } else if current || hovered { hematite.look.ACCENT } else { NODE }
+    let ink = if node.missing { t.missing } else if current || hovered { t.accent } else { t.node }
     ui.PaintRect {
         at: ui.Rect.new(at.x - grown, at.y - grown, grown * 2.0, grown * 2.0)
-        fill: if node.missing { hematite.look.GROUND } else { ink.with_alpha(alpha) }
+        fill: if node.missing { t.ground } else { ink.with_alpha(alpha) }
         radius: grown
         border_w: if node.missing { std.f32.clamp(grown * 0.35, 1.0, 2.0) } else { 0.0 }
         border_color: ink.with_alpha(alpha)
     }
 }
-
-priv const NODE: ui.Color = ui.Color.from_rgb(0xa9b8b0, 1.0)
 
 /// Labels fade in with zoom, well-linked notes first. A small graph shows them sooner.
 priv fn label_alpha(zoom: f32, degree: u64, count: u64) -> f32 {

@@ -30,7 +30,7 @@ priv fn shell(s: hematite.app.State, frame: Option<hematite.session.Frame>, mut 
     // A place on a screen that is no longer there is ignored, and the window opens in the middle.
     let origin: Option<ui.app.Point> = if frame is .Some(f) { .Some(ui.app.Point { x: f.x, y: f.y }) } else { .None }
     let size = if frame is .Some(f) { ui.Size { w: f.w, h: f.h } } else { ui.Size { w: 1200.0, h: 780.0 } }
-    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec { kind: .Standard { initial_size: size, initial_origin: origin, min: .Some(ui.Size { w: 640.0, h: 420.0 }), close: .Ask } })
+    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec { kind: .Standard { initial_size: size, initial_origin: origin, min: .Some(ui.Size { w: 640.0, h: 420.0 }), close: .Ask }, theme: if s.theme.dark { .Dark } else { .Light } })
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
     if s.is_moving() { sh.every("tick", std.time.millis(TICK_MS), .Tick) }

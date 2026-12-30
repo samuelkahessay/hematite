@@ -74,7 +74,7 @@ priv fn Sheet.at_x(s: Sheet, line: u64, x: f32) -> u64 {
 priv fn Sheet.y_of(s: Sheet, line: u64) -> f32 { SOURCE_PAD + line.to_f32() * SOURCE_LINE - s.top }
 
 /// The editor in a box of `w` by `h` points.
-pub fn source(mut v: ui.View<hematite.app.Msg>, e: hematite.editor.Editor, w: f32, h: f32) {
+pub fn source(mut v: ui.View<hematite.app.Msg>, e: hematite.editor.Editor, w: f32, h: f32, t: hematite.theme.Theme) {
     // Text an input method is still composing is drawn as if it were already typed.
     let at = e.sel.caret
     let text = if e.composing.len == 0 { e.text().to_owned() } else { "${e.text()[0..at]}${e.composing}${e.text()[at..e.text().len]}" }
@@ -97,13 +97,13 @@ pub fn source(mut v: ui.View<hematite.app.Msg>, e: hematite.editor.Editor, w: f3
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("editor", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clip }) { mut v =>
         for i in first..last {
-            if e.composing.len > 0 { s.mark(mut v, i, at, caret, true) } else { s.mark(mut v, i, e.sel.start(), e.sel.end(), false) }
+            if e.composing.len > 0 { s.mark(mut v, i, at, caret, true, t) } else { s.mark(mut v, i, e.sel.start(), e.sel.end(), false, t) }
         }
-        for i in first..last { s.paint_line(mut v, i) }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.left + caret_x - 1.0, s.y_of(row) + 2.0, 2.0, SOURCE_LINE - 4.0), fill: hematite.look.ACCENT, radius: 1.0 })
+        for i in first..last { s.paint_line(mut v, i, t) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.left + caret_x - 1.0, s.y_of(row) + 2.0, 2.0, SOURCE_LINE - 4.0), fill: t.accent, radius: 1.0 })
         if most > 0.0 {
             let bar = std.f32.max(h * h / full, 28.0)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, top / most * (h - bar - 4.0) + 2.0, 4.0, bar), fill: hematite.look.SOFT.with_alpha(0.35), radius: 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, top / most * (h - bar - 4.0) + 2.0, 4.0, bar), fill: t.soft.with_alpha(if t.dark { 0.35 } else { 0.45 }), radius: 2.0 })
         }
     }
     v.describe_label("Note text")
@@ -112,7 +112,7 @@ pub fn source(mut v: ui.View<hematite.app.Msg>, e: hematite.editor.Editor, w: f3
 }
 
 /// Marks the part of `start..end` on line `i`: a selection, or the underline of text being composed.
-priv fn Sheet.mark(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64, start: u64, end: u64, underline: bool) {
+priv fn Sheet.mark(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64, start: u64, end: u64, underline: bool, t: hematite.theme.Theme) {
     let line = s.lines[i]
     if start == end || end <= line.start || start > line.end { return }
     let x0 = s.left + s.x_of(i, std.num.max(start, line.start))
@@ -120,14 +120,14 @@ priv fn Sheet.mark(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64, start: u6
     let x1 = s.left + s.x_of(i, end) + if end > line.end { 6.0 } else { 0.0 }
     let y = s.y_of(i)
     let _ = v.paint_rect(if underline {
-        ui.PaintRect { at: ui.Rect.new(x0, y + SOURCE_LINE - 3.0, x1 - x0, 1.0), fill: hematite.look.ACCENT }
+        ui.PaintRect { at: ui.Rect.new(x0, y + SOURCE_LINE - 3.0, x1 - x0, 1.0), fill: t.accent }
     } else {
-        ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0, SOURCE_LINE), fill: hematite.look.ACCENT.with_alpha(0.24), radius: 2.0 }
+        ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0, SOURCE_LINE), fill: t.accent.with_alpha(if t.dark { 0.24 } else { 0.20 }), radius: 2.0 }
     })
 }
 
 /// Draws line `i` as stretches of one kind of character, each at its measured place.
-priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64) {
+priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64, t: hematite.theme.Theme) {
     let line = s.lines[i]
     let x = s.left
     let at = line.start
@@ -143,7 +143,7 @@ priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<hematite.app.Msg>, i: u64) {
             if what is .Wide { break }
         }
         if what != .Tab {
-            let _ = v.paint_text(s.text[from..at], ui.PaintText { at: ui.Rect.new(x, s.y_of(i), width + 40.0, SOURCE_LINE), color: hematite.look.TEXT, font: source_font() })
+            let _ = v.paint_text(s.text[from..at], ui.PaintText { at: ui.Rect.new(x, s.y_of(i), width + 40.0, SOURCE_LINE), color: t.text, font: source_font() })
         }
         x += width
     }
