@@ -295,7 +295,8 @@ priv fn After.spell(a: After, link: vein.links.Link, folder: vein.path.FolderPat
 }
 
 /// The edits that keep every link to a moved file, and every relative link inside a moved note,
-/// leading where it did. A link that still leads there is left alone.
+/// leading where it did. A link that still leads there is left alone, and so is a wiki link to
+/// anything else, even when the move changes what its name finds.
 pub fn Index.plan(ix: Index, m: Move) -> Plan {
     let moved = [m.apply_note(note.path) for note in ix.notes]
     let after = After {
@@ -324,19 +325,19 @@ pub fn Index.plan(ix: Index, m: Move) -> Plan {
     plan
 }
 
-/// The vault path `link` must reach after the move, or `.None` when there is nothing to keep.
+/// The vault path `link` must reach after the move, or `.None` when it is to be left alone: a
+/// wiki link to something that stays, or a Markdown link with neither end moving.
 priv fn Index.place_after(ix: Index, m: Move, moved: Vec<vein.path.NotePath>, from: u64, link: vein.links.Link, target: Target) -> Option<str> {
     if link.target.len == 0 { return .None }
-    match target {
-        .Note(id) => .Some(moved[id].text().to_owned()),
-        .File(id) => .Some(m.apply(ix.files[id])),
-        .Nothing => .None,
-        .Missing => {
-            if link.style is .Wiki { return .None }
-            let .Some(path) = vein.path.resolve(ix.notes[from].path.folder(), link.target) else { return .None }
-            .Some(m.apply(path))
-        }
+    let home = ix.notes[from].path
+    let old = match target {
+        .Note(id) => ix.notes[id].path.text().to_owned(),
+        .File(id) => ix.files[id].clone(),
+        .Nothing => return .None,
+        .Missing => if link.style is .Wiki { return .None } else { vein.path.resolve(home.folder(), link.target)? },
     }
+    let to = m.apply(old)
+    if to != old || !(link.style is .Wiki) && moved[from] != home { .Some(to) } else { .None }
 }
 
 /// `text` with each span replaced. Spans do not overlap.

@@ -133,6 +133,12 @@ test "a bare name stays bare while it still finds the note, and becomes a path w
 test "links to other notes are left alone, even when a move changes what they find" {
     let ix = vault([("a/Old.md", ""), ("b/Other.md", ""), ("x.md", "[[Other]] [[Ghost]] [[Old]]")])?
     assert after(ix, note_move("a/Old.md", "a/Fresh.md")?)[2].1 == "[[Other]] [[Ghost]] [[Fresh]]"
+    // The moved note takes over a name that used to find another one.
+    let taken = vault([("a/Note.md", ""), ("b/Foo.md", ""), ("x.md", "[[Note]] [[Foo]]")])?
+    assert after(taken, note_move("b/Foo.md", "Note.md")?)[2].1 == "[[Note]] [[Note]]"
+    // A wiki link inside a moved note finds another namesake from the new folder.
+    let inside = vault([("a/Note.md", ""), ("b/Note.md", ""), ("a/x.md", "[[Note]]")])?
+    assert after(inside, note_move("a/x.md", "b/x.md")?)[1].1 == "[[Note]]"
 }
 
 test "relative links inside a moved note are rebased, wiki links are not" {
@@ -177,4 +183,62 @@ test "every planned link leads to the moved note, for awkward names" {
         assert moved.targets[0] == [Target.Note { id: 1 }, .Note(1), .Note(1)]
         assert plan.stuck.is_empty()
     }
+}
+
+/// A small repeatable source of choices.
+priv struct Dice { state: u64 }
+priv fn Dice.pick(mut d: Dice, n: u64) -> u64 {
+    d.state = (d.state * 48_271) % 2_147_483_647
+    d.state % n
+}
+
+test "after any move, links to what moved and relative links inside it still lead there" {
+    let names = ["Note", "note 2", "École", "A&B (x)", "Plan"]
+    let folders = ["", "a/", "a/b/", "B/"]
+    let d = Dice { state: 20_261 }
+    let rewritten: u64 = 0
+    for _ in 0..400 {
+        let paths: Set<str> = Set.new()
+        for _ in 0..6 { let _ = paths.insert("${folders[d.pick(4)]}${names[d.pick(5)]}") }
+        let all = paths.items()
+        all.sort()
+        let files: Vec<(str, str)> = []
+        for path in all {
+            let from = vein.path.NotePath.parse("$path.md")?.folder()
+            let text = ""
+            for _ in 0..4 {
+                let to = all[d.pick(all.len())].clone()
+                let bare = to[std.text.rskip_bytes(to, to.len) { b => b != '/' }..to.len]
+                match d.pick(4) {
+                    0 => text.push("[[$bare]] ")
+                    1 => text.push("![[$to#H|x]] ")
+                    2 => text.push("[t](${vein.links.encode_path(vein.path.relative(from, "$to.md"), false)}#h) ")
+                    _ => text.push("[t](<${vein.path.relative(from, "$to.md")}>) ")
+                }
+            }
+            files.push(("$path.md", text))
+        }
+        let ix = vault(files)?
+        let m: Move = if d.pick(3) == 0 {
+            .Folder { from: vein.path.FolderPath.parse("a")?, to: vein.path.FolderPath.parse(["c", "B/a", "a2"][d.pick(3)])? }
+        } else {
+            note_move("${all[d.pick(all.len())]}.md", "${folders[d.pick(4)]}${["Fresh", "Note 3"][d.pick(2)]}.md")?
+        }
+        let done = after(ix, m)
+        let new = vault(done)?
+        for id in 0..ix.notes.len() {
+            let at = new.id_of(m.apply_note(ix.notes[id].path)) ?? 99
+            assert new.notes[at].links.len() == ix.notes[id].links.len()
+            for i in 0..ix.notes[id].links.len() {
+                let .Note(old) = ix.targets[id][i] else { continue }
+                let moves = m.apply_note(ix.notes[old].path) != ix.notes[old].path
+                if moves || !(ix.notes[id].links[i].style is .Wiki) {
+                    assert new.targets[at][i] == .Note(new.id_of(m.apply_note(ix.notes[old].path)) ?? 99)
+                } else { assert new.notes[at].links[i].target == ix.notes[id].links[i].target }
+                assert new.notes[at].links[i].heading == ix.notes[id].links[i].heading
+                if new.notes[at].links[i].target != ix.notes[id].links[i].target { rewritten += 1 }
+            }
+        }
+    }
+    assert rewritten > 1000
 }
