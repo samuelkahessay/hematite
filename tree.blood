@@ -1,0 +1,47 @@
+/// The sidebar's rows. Pure.
+namespace vein.tree
+
+@derive(Eq, Show)
+pub struct Row {
+    pub item: vein.path.Item
+    pub depth: u64
+    /// Whether a folder shows what is inside it.
+    pub open: bool = false
+}
+
+priv struct Entry {
+    home: str
+    note: bool
+    key: str
+    item: vein.path.Item
+}
+
+priv fn Entry.new(home: vein.path.FolderPath, name: view str, note: bool, move item: vein.path.Item) -> Entry {
+    Entry { home: home.text().to_owned(), note, key: vein.path.sort_key(name), item }
+}
+
+/// Every row in sight, folders first and then notes, each in natural order.
+/// `open` holds the paths of expanded folders.
+pub fn rows(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>, open: Set<str>) -> Vec<Row> {
+    let entries = [Entry.new(folder.parent(), folder.name(), false, .Folder { path: folder.clone() }) for folder in folders if !folder.is_root()]
+    for note in ix.notes { entries.push(Entry.new(note.path.folder(), note.path.title(), true, .Note { path: note.path.clone() })) }
+    entries.sort_by { a, b => a.home.cmp(b.home).then(a.note.cmp(b.note)).then(vein.path.natural_cmp(a.key, b.key)).then(a.item.text().cmp(b.item.text())) }
+    let starts: Map<str, u64> = Map.new()
+    for i in 0..entries.len() { let _ = starts.ensure_str(entries[i].home, i) }
+    let out: Vec<Row> = []
+    list(entries, starts, open, "", 0, mut out)
+    out
+}
+
+/// Adds the entries of the folder at `home`, which sit side by side in `entries`.
+priv fn list(entries: Vec<Entry>, starts: Map<str, u64>, open: Set<str>, home: str, depth: u64, mut out: Vec<Row>) {
+    let i = starts.lookup(home) ?? entries.len()
+    while i < entries.len() && entries[i].home == home {
+        let item = entries[i].item.clone()
+        let path = item.text()
+        let shown = !entries[i].note && open.contains(path)
+        out.push(Row { item, depth, open: shown })
+        if shown { list(entries, starts, open, path, depth + 1, mut out) }
+        i += 1
+    }
+}
