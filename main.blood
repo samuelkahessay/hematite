@@ -124,6 +124,9 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             print(std.json.encode(vein.report.New { path: note.text().to_owned() }))?
         }
         .Move { folder, from, to, dry_run } => {
+            // Moves take turns, so that one started beside another finds the links it left.
+            let held = vein.vault.Vault.open(folder)?.hold()
+            defer { if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
             let look = read_notes(folder)?
             let item = vein.operand.item(look.ix, look.folders, from)?
             let m = vein.operand.destination(look.folders, item, to)?

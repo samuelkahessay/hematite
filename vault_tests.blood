@@ -99,6 +99,37 @@ test "save writes only what changed, and never over someone else's edit" {
     }
 }
 
+test "a write that comes in while a save is under way is kept" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "theirs"), (".next", "mine")])?
+        defer temp.close_quiet()
+        let (path, next) = (temp.join("a.md")?, temp.join(".next")?)
+        assert !swap(next, path, "base")?
+        assert std.sys.Fs.read_text(path)? == "theirs"
+        assert std.sys.Fs.read_text(next)? == "mine"
+        assert swap(next, path, "theirs")?
+        assert std.sys.Fs.read_text(path)? == "mine"
+        std.sys.Fs.remove(path)?
+        assert (try swap(next, path, "mine")) is .Err(_)
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "only one command holds the vault at a time" {
+    provide { std.sys.Host } {
+        let temp = filled([])?
+        defer temp.close_quiet()
+        let v = Vault.open(temp.path())?
+        let other = std.sys.Fs.open(temp.path(), .Read)?
+        defer std.sys.Fs.close_quiet(move other)
+        let .Some(held) = v.hold() else { assert false; return }
+        let free = (try std.sys.Fs.lock(other, .ExclusiveNonBlocking)) is .Ok(_)
+        std.sys.Fs.close_quiet(move held)
+        assert !free
+        std.sys.Fs.lock(other, .ExclusiveNonBlocking)?
+    }
+}
+
 test "create never overwrites, and makes the folders it needs" {
     provide { std.sys.Host } {
         let temp = filled([("a.md", "keep")])?

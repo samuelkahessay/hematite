@@ -157,6 +157,7 @@ pub fn moved(m: vein.index.Move, done: vein.vault.Moved) -> Move {
 }
 
 /// A link a note holds, and the line it starts on.
+@derive(Copy)
 priv struct Spot {
     link: u64
     line: u64
