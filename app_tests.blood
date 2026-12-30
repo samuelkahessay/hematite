@@ -1,0 +1,293 @@
+namespace vein.app
+
+/// A temp vault holding `files`, given as path and text, opened in a fresh app.
+priv struct Bench {
+    temp: std.r#test.TempDir
+    s: State
+}
+
+priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("vein")?
+    errdefer temp.close_quiet()
+    for file in files {
+        let path = temp.join(file.0)?
+        std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
+        std.sys.write_text(path, file.1)?
+    }
+    let s = State.new()
+    s.open_vault(temp.path())
+    Bench { temp, s }
+}
+
+priv fn Bench.put(b: Bench, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(b.temp.join(path)?, text)? }
+priv fn Bench.disk(b: Bench, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.text.from_utf8(std.sys.Fs.read(b.temp.join(path)?)?)? }
+priv fn Bench.has(b: Bench, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(b.temp.join(path)?)? }
+
+priv fn Bench.send(mut b: Bench, move msg: Msg) needs { std.sys.Fs, ui.desktop.Host } {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut b.s, msg, mut cmds)
+}
+
+priv fn Bench.open(mut b: Bench, path: str) needs { std.sys.Fs, ui.desktop.Host } fails { vein.path.PathRefused } {
+    b.send(.Follow { goes: .Note { path: vein.path.NotePath.parse(path)?, heading: "" } })
+}
+
+/// Types `text` at the start of the open note.
+priv fn Bench.write(mut b: Bench, text: str) needs { std.sys.Fs, ui.desktop.Host } {
+    b.send(.Edit { op: .Go { to: 0, extend: false, goal: .None }, top: 0.0 })
+    b.send(.Edit { op: .Insert { text: text.clone() }, top: 0.0 })
+}
+
+priv fn Bench.text(b: Bench) -> str { if b.s.doc is .Some(doc) { doc.editor.text().to_owned() } else { "(no note)" } }
+priv fn Bench.path(b: Bench) -> str { if b.s.doc is .Some(doc) { doc.path.text().to_owned() } else { "(no note)" } }
+priv fn Bench.notice(b: Bench) -> str { if b.s.notice is .Some(n) { n.text.clone() } else { "" } }
+
+priv fn note_item(path: str) -> vein.path.Item fails { vein.path.PathRefused } { .Note { path: vein.path.NotePath.parse(path)? } }
+priv fn folder_item(path: str) -> vein.path.Item fails { vein.path.PathRefused } { .Folder { path: vein.path.FolderPath.parse(path)? } }
+
+test "typing is saved once it stops, and a stale timer does nothing" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "one\r\n")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        b.write("x")
+        let rev = if b.s.doc is .Some(doc) { doc.editor.rev() } else { 0 }
+        b.write("y")
+        assert b.s.sync() == .Unsaved
+        b.send(.Autosave { rev })
+        assert b.disk("a.md")? == "one\r\n"
+        b.send(.Autosave { rev: rev + 1 })
+        assert b.disk("a.md")? == "yxone\r\n"
+        assert b.s.sync() == .Clean
+    }
+}
+
+test "switching notes and quitting save first" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "a"), ("b.md", "b")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        b.write("1")
+        b.open("b.md")?
+        assert b.disk("a.md")? == "1a"
+        b.write("2")
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        update(mut b.s, .Quit, mut cmds)
+        assert b.disk("b.md")? == "2b"
+        assert cmds.pop() is .Some(ui.Effect.Quit)
+    }
+}
+
+test "an outside change reloads a note without edits" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "old [[b]]"), ("b.md", "")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        b.put("a.md", "new text")?
+        b.put("c.md", "[[a]]")?
+        b.send(.DiskChanged)
+        assert b.text() == "new text"
+        assert b.s.sync() == .Clean
+        assert ["${row.item.text()}" for row in b.s.rows] == ["a.md", "b.md", "c.md"]
+        assert b.s.whole.graph.edges.len() == 1
+    }
+}
+
+test "a conflict keeps both versions until the user picks" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "base")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        b.write("mine ")
+        b.put("a.md", "theirs")?
+        // Whether the watcher or the save finds out first, nothing is written.
+        b.send(.Save)
+        assert b.s.sync() == .Conflict
+        assert b.disk("a.md")? == "theirs"
+        assert b.text() == "mine base"
+        b.write("more ")
+        b.send(.Save)
+        assert b.disk("a.md")? == "theirs"
+
+        b.send(.UseDisk)
+        assert b.text() == "theirs"
+        assert b.s.sync() == .Clean
+        // The other version is one undo away.
+        b.send(.Edit { op: .Undo, top: 0.0 })
+        assert b.text() == "more mine base"
+
+        b.put("a.md", "theirs again")?
+        b.send(.DiskChanged)
+        assert b.s.sync() == .Conflict
+        b.send(.KeepMine)
+        assert b.disk("a.md")? == "more mine base"
+        assert b.s.sync() == .Clean
+    }
+}
+
+test "leaving during a conflict puts the edits in a file of their own" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("dir/a.md", "base"), ("b.md", "b")])?
+        defer b.temp.close_quiet()
+        b.open("dir/a.md")?
+        b.write("mine ")
+        b.put("dir/a.md", "theirs")?
+        b.put("dir/a (my copy).md", "taken")?
+        b.open("b.md")?
+        assert b.path() == "b.md"
+        assert b.disk("dir/a.md")? == "theirs"
+        assert b.disk("dir/a (my copy).md")? == "taken"
+        assert b.disk("dir/a (my copy 2).md")? == "mine base"
+        assert b.notice() == "Your version of “a” is in “a (my copy 2)”."
+    }
+}
+
+test "a note deleted outside comes back only when asked, or when it holds edits" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "a"), ("b.md", "b")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        std.sys.Fs.remove(b.temp.join("a.md")?)?
+        b.send(.DiskChanged)
+        assert b.s.sync() == .Gone
+        assert b.text() == "a"
+        b.send(.KeepMine)
+        assert b.disk("a.md")? == "a"
+        assert b.s.sync() == .Clean
+
+        std.sys.Fs.remove(b.temp.join("a.md")?)?
+        b.send(.DiskChanged)
+        b.open("b.md")?
+        assert !b.has("a.md")?
+
+        b.write("edit ")
+        std.sys.Fs.remove(b.temp.join("b.md")?)?
+        b.send(.CloseNote)
+        assert b.disk("b.md")? == "edit b"
+    }
+}
+
+test "a file that is not text is shown as such and never written" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "a")])?
+        defer b.temp.close_quiet()
+        let raw: Vec<u8> = [0xff, 0xfe, 0x41]
+        std.sys.Fs.write(b.temp.join("raw.md")?, raw)?
+        b.send(.DiskChanged)
+        b.open("raw.md")?
+        assert b.s.sync() == .NotText
+        b.write("x")
+        b.send(.Save)
+        b.open("a.md")?
+        assert std.sys.Fs.read(b.temp.join("raw.md")?)? == raw
+
+        // The same goes for a note that turns into one while it holds edits.
+        b.write("mine ")
+        std.sys.Fs.write(b.temp.join("a.md")?, raw)?
+        b.send(.DiskChanged)
+        assert b.s.sync() == .Conflict
+        b.send(.KeepMine)
+        assert std.sys.Fs.read(b.temp.join("a.md")?)? == raw
+        assert b.disk("a (my copy).md")? == "mine a"
+        assert b.path() == "a (my copy).md"
+    }
+}
+
+test "quitting waits when a note can't be saved, and goes ahead when asked again" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([(".elsewhere/real.md", "a")])?
+        defer b.temp.close_quiet()
+        // vein reads a note through a link but never writes through one.
+        std.sys.Fs.symlink(b.temp.join(".elsewhere/real.md")?, b.temp.join("a.md")?)?
+        b.send(.DiskChanged)
+        b.open("a.md")?
+        b.write("mine ")
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        update(mut b.s, .Quit, mut cmds)
+        assert cmds.is_empty()
+        assert b.text() == "mine a"
+        assert std.text.contains(b.notice(), "Quit again to close without saving.")
+        update(mut b.s, .Quit, mut cmds)
+        assert cmds.pop() is .Some(ui.Effect.Quit)
+    }
+}
+
+test "renaming a note rewrites the links to it and keeps it open" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "see [[Old|it]]"), ("Old.md", "I am [[a]]"), ("other.md", "[x](Old.md)")])?
+        defer b.temp.close_quiet()
+        b.open("Old.md")?
+        b.write("Unsaved. ")
+        b.send(.Ask { ask: .Rename { item: note_item("Old.md")? } })
+        assert b.s.prompt == .Some(Prompt { ask: .Rename { item: note_item("Old.md")? }, name: "Old" })
+        b.send(.Name { text: " New name " })
+        b.send(.Answer { folder: .None })
+        assert b.s.prompt is .None
+        assert b.path() == "New name.md"
+        assert b.disk("New name.md")? == "Unsaved. I am [[a]]"
+        assert b.disk("a.md")? == "see [[New name|it]]"
+        assert b.disk("other.md")? == "[x](New%20name.md)"
+        assert b.notice() == "Updated links in 2 notes."
+        assert !b.has("Old.md")?
+    }
+}
+
+test "a name that is taken or not allowed stays in the prompt with a reason" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "a"), ("b.md", "b")])?
+        defer b.temp.close_quiet()
+        b.send(.Ask { ask: .Rename { item: note_item("a.md")? } })
+        for name in ["b", "", "../up", ".hidden"] {
+            b.send(.Name { text: name.clone() })
+            b.send(.Answer { folder: .None })
+            let trouble = if b.s.prompt is .Some(p) { p.trouble.clone() } else { "" }
+            assert trouble.len > 0
+        }
+        assert b.disk("a.md")? == "a"
+        assert b.disk("b.md")? == "b"
+    }
+}
+
+test "moving a folder rewrites links into it and out of it, and says which notes it could not update" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("box/in.md", "[up](../top.md)"), ("top.md", "[[box/in]]"), (".elsewhere/l.md", "[[box/in]]"), ("shelf/x.md", "")])?
+        defer b.temp.close_quiet()
+        std.sys.Fs.symlink(b.temp.join(".elsewhere/l.md")?, b.temp.join("linked.md")?)?
+        b.send(.Ask { ask: .Move { item: folder_item("box")? } })
+        b.send(.Answer { folder: .Some(vein.path.FolderPath.parse("shelf")?) })
+        assert b.disk("shelf/box/in.md")? == "[up](../../top.md)"
+        assert b.disk("top.md")? == "[[shelf/box/in]]"
+        assert b.disk("linked.md")? == "[[box/in]]"
+        assert b.notice() == "vein couldn't update the links in linked.md."
+    }
+}
+
+test "a deleted note goes to the trash with its last edits" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "a")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        b.write("last ")
+        b.send(.Ask { ask: .Delete { item: note_item("a.md")? } })
+        b.send(.Answer { folder: .None })
+        assert b.disk(".trash/a.md")? == "last a"
+        assert b.s.doc is .None
+        assert b.s.index.notes.is_empty()
+    }
+}
+
+test "following a missing link creates the note and opens it for writing" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "[[ideas/New]] and [site](https://example.com)")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        for block in b.s.page.clone() {
+            if block.content is .Text { runs } { for run in runs { if run.goes != .Nowhere { b.send(.Follow { goes: run.goes.clone() }) } } }
+        }
+        assert b.path() == "ideas/New.md"
+        assert b.s.mode == .Edit
+        assert b.disk("ideas/New.md")? == ""
+        assert b.s.index.edges() == [("a.md", "ideas/New.md")]
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com"]
+    }
+}

@@ -1,0 +1,475 @@
+/// Everything the window shows, and how each message changes it. The view only reads this.
+namespace vein.app
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Read, Edit }
+
+/// What the middle of the window shows.
+@derive(Copy, Eq, Show)
+pub enum Screen { Note, Graph }
+
+/// How the open note stands against its file.
+@derive(Copy, Eq, Show)
+pub enum Sync {
+    Clean
+    Unsaved
+    /// Both the text here and the file changed. Nothing is written until the user picks one.
+    Conflict
+    /// The file is no longer in the vault.
+    Gone
+    /// The file is not UTF-8, so it is never written.
+    NotText
+}
+
+pub struct Doc {
+    pub path: vein.path.NotePath
+    pub editor: vein.editor.Editor
+    /// The file's text that the edits started from.
+    pub base: str
+}
+
+/// A question the user is answering.
+@derive(Eq, Show)
+pub enum Ask {
+    NewNote { folder: vein.path.FolderPath }
+    NewFolder { folder: vein.path.FolderPath }
+    Rename { item: vein.path.Item }
+    Move { item: vein.path.Item }
+    Delete { item: vein.path.Item }
+}
+
+@derive(Eq, Show)
+pub struct Prompt {
+    pub ask: Ask
+    /// The name typed so far.
+    pub name: str = ""
+    /// Why the last answer did not work.
+    pub trouble: str = ""
+}
+
+/// Why an answer did not work, in words for the user.
+priv struct Refused { why: str }
+
+@derive(Copy, Eq, Show)
+pub enum Tone {
+    Info
+    Bad
+    /// Quitting was put off because a note could not be saved. Quitting again goes ahead.
+    QuitHeld
+}
+
+@derive(Eq, Show)
+pub struct Notice {
+    pub text: str
+    pub tone: Tone
+}
+
+@derive(Copy, Eq, Show)
+pub enum Which { Whole, Near }
+
+pub struct State {
+    pub vault: Option<vein.vault.Vault> = .None
+    /// The vault as it is on disk.
+    pub index: vein.index.Index
+    pub folders: Vec<vein.path.FolderPath> = []
+    priv expanded: Set<str>
+    pub rows: Vec<vein.tree.Row> = []
+    pub doc: Option<Doc> = .None
+    /// The open note, laid out for reading.
+    pub page: Vec<vein.page.Block> = []
+    /// The heading a followed link asked for.
+    pub heading: str = ""
+    pub mode: Mode = .Read
+    pub screen: Screen = .Note
+    pub whole: vein.graph.Pane
+    pub near: vein.graph.Pane
+    pub prompt: Option<Prompt> = .None
+    pub notice: Option<Notice> = .None
+    /// Counts changes to the page, the tree and the links, so unchanged parts are not drawn again.
+    pub rev: u64 = 0
+}
+
+pub enum Msg {
+    PickFolder
+    /// Something in the vault changed outside vein.
+    DiskChanged
+    Follow { goes: vein.page.Goes }
+    Toggle { folder: vein.path.FolderPath }
+    ToggleMode
+    ToggleGraph
+    Edit { op: vein.editor.Op, top: f32 }
+    Save
+    /// Typing stopped at this revision of the text.
+    Autosave { rev: u64 }
+    KeepMine
+    UseDisk
+    CloseNote
+    Ask { ask: Ask }
+    Name { text: str }
+    /// Answers the prompt. `folder` is the place picked for a move.
+    Answer { folder: Option<vein.path.FolderPath> }
+    Cancel
+    Dismiss
+    Tick
+    Graph { which: Which, size: vein.graph.Size, act: vein.graph.Act }
+    Quit
+}
+
+priv const AUTOSAVE_MS: i64 = 800
+
+pub fn State.new() -> State {
+    State { index: vein.index.Index.empty(), expanded: Set.new(), whole: vein.graph.Pane.empty(), near: vein.graph.Pane.empty() }
+}
+
+/// The file's text in the last look at the vault: `.None` when there is no file, and
+/// `.Some(.None)` when it is not UTF-8.
+priv fn State.on_disk(s: State, path: vein.path.NotePath) -> Option<Option<str>> {
+    let .Some(id) = s.index.id_of(path) else { return .None }
+    .Some(s.index.notes[id].text.clone())
+}
+
+pub fn State.sync(s: State) -> Sync {
+    let .Some(doc) = s.doc else { return .Clean }
+    let same = doc.editor.text() == doc.base
+    match s.on_disk(doc.path) {
+        .None => .Gone,
+        .Some(.None) => if same { .NotText } else { .Conflict },
+        .Some(.Some(disk)) => if disk != doc.base { .Conflict } else if same { .Clean } else { .Unsaved },
+    }
+}
+
+/// Whether the text here holds edits its file does not.
+pub fn State.has_edits(s: State) -> bool { s.doc is .Some(doc) && doc.editor.text() != doc.base }
+
+pub fn State.is_moving(s: State) -> bool {
+    match s.screen {
+        .Graph => s.whole.graph.is_moving(),
+        .Note => s.doc is .Some(_) && s.near.graph.is_moving(),
+    }
+}
+
+priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice { text: text.clone(), tone }) }
+
+pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
+    if !s.leave() { return }
+    let vault = try { vein.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
+    s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, ..State.new() }
+    s.load()
+}
+
+/// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
+priv fn State.load(mut s: State) needs { std.sys.Fs } {
+    let .Some(vault) = s.vault.clone() else { return }
+    let known = std.mem.replace(mut s.index, vein.index.Index.empty()).notes
+    let listing = vault.load(move known)
+    s.index = vein.index.Index.new(listing.notes, listing.files)
+    s.folders = listing.folders
+    if !listing.unread.is_empty() { s.say(.Bad, "vein couldn't read ${std.text.join(listing.unread, ", ")}.") }
+    s.settle_doc()
+    s.arrange()
+    let whole = vein.graph.Graph.whole(s.index)
+    s.whole.show(whole)
+    s.look_near()
+    s.read_page()
+}
+
+priv fn State.settle_doc(mut s: State) {
+    let .Some(doc) = std.mem.take(mut s.doc) else { return }
+    if s.on_disk(doc.path) is .Some(.Some(disk)) {
+        if doc.editor.text() == doc.base { doc.editor.replace_all(disk) }
+        if doc.editor.text() == disk { doc.base = disk }
+    }
+    s.doc = .Some(doc)
+}
+
+priv fn State.arrange(mut s: State) { s.rows = vein.tree.rows(s.index, s.folders, s.expanded) }
+
+priv fn State.look_near(mut s: State) {
+    let near = if s.doc is .Some(doc) { vein.graph.Graph.around(s.whole.graph, doc.path) } else { vein.graph.Graph.empty() }
+    s.near.show(near)
+}
+
+priv fn State.read_page(mut s: State) {
+    s.page = if s.mode is .Read && s.doc is .Some(doc) { vein.page.parse(doc.editor.text().to_owned(), s.index, doc.path) } else { [] }
+    s.rev += 1
+}
+
+/// Writes the open note if it has edits and its file has not changed.
+priv fn State.save(mut s: State) needs { std.sys.Fs } {
+    if s.sync() != .Unsaved { return }
+    let .Some(vault) = s.vault.clone() else { return }
+    let .Some(doc) = std.mem.take(mut s.doc) else { return }
+    let text = doc.editor.text().to_owned()
+    let saved = try { vault.save(doc.path, doc.base, text)? } catch { why => {
+        s.doc = .Some(doc)
+        return s.say(.Bad, "Not saved. ${why.message()}")
+    } }
+    if saved is .Done { seen } && s.index.id_of(doc.path) is .Some(id) {
+        doc.base = text.clone()
+        s.doc = .Some(doc)
+        s.index.set_text(id, text, .Some(seen))
+        let whole = vein.graph.Graph.whole(s.index)
+        s.whole.show(whole)
+        s.look_near()
+        s.rev += 1
+        if s.notice is .Some(n) && n.tone != .Info { s.notice = .None }
+    } else {
+        // The file is not what it was, so look again before deciding anything.
+        s.doc = .Some(doc)
+        s.load()
+    }
+}
+
+/// Makes sure no edit is lost when the open note goes away. Edits that can't go into the
+/// note's own file go into a new file beside it. Returns false when they could not be written.
+priv fn State.leave(mut s: State) -> bool needs { std.sys.Fs } {
+    s.save()
+    if !s.has_edits() { return true }
+    // A plain save that failed has already said why.
+    if s.sync() is .Unsaved { return false }
+    s.save_copy(s.sync() is .Gone)
+}
+
+/// Writes the open note's text to a new file: its own name when `own`, or a name of its own.
+/// The open note is that file from then on.
+priv fn State.save_copy(mut s: State, own: bool) -> bool needs { std.sys.Fs } {
+    let .Some(vault) = s.vault.clone() else { return false }
+    let .Some(doc) = std.mem.take(mut s.doc) else { return true }
+    let text = doc.editor.text().to_owned()
+    let path = try { write_beside(vault, doc.path, text, own)? } catch { why => {
+        s.doc = .Some(doc)
+        s.say(.Bad, "Not saved. ${why.message()}")
+        return false
+    } }
+    if path != doc.path { s.say(.Info, "Your version of “${doc.path.title()}” is in “${path.title()}”.") }
+    doc.path = path
+    doc.base = text
+    s.doc = .Some(doc)
+    true
+}
+
+priv fn write_beside(vault: vein.vault.Vault, path: vein.path.NotePath, text: str, own: bool) -> vein.path.NotePath needs { std.sys.Fs } fails { vein.vault.Trouble } {
+    let copy: u64 = if own { 0 } else { 1 }
+    loop {
+        let name = match copy { 0 => path.title().to_owned(), 1 => "${path.title()} (my copy)", _ => "${path.title()} (my copy $copy)" }
+        copy += 1
+        let free = try { path.folder().note(name)? } catch { why => fail .Failed { path: name, why: why.message() } }
+        try { vault.create_note(free, text)? } catch { vein.vault.Trouble.Taken { .. } => continue, _ => ? }
+        return free
+    }
+}
+
+/// Opens a note the index knows.
+priv fn State.go(mut s: State, path: vein.path.NotePath, heading: str) needs { std.sys.Fs } {
+    s.screen = .Note
+    s.heading = heading.clone()
+    if s.doc is .Some(doc) && doc.path == path { return s.read_page() }
+    if !s.leave() { return }
+    if s.on_disk(path) is .Some(text) {
+        let source = text ?? ""
+        s.doc = .Some(Doc { path: path.clone(), editor: vein.editor.Editor.new(source.clone()), base: source })
+        s.expand_to(path.folder())
+    }
+    // Leaving may have written a file, and the new note may have changed since the last look.
+    s.near = vein.graph.Pane.empty()
+    s.load()
+}
+
+priv fn State.expand_to(mut s: State, folder: vein.path.FolderPath) {
+    if folder.is_root() { return }
+    let _ = s.expanded.insert(folder.text().to_owned())
+    s.expand_to(folder.parent())
+}
+
+/// Creates a note and opens it for writing.
+priv fn State.create(mut s: State, path: vein.path.NotePath) needs { std.sys.Fs } fails { vein.vault.Trouble } {
+    let .Some(vault) = s.vault.clone() else { return }
+    vault.create_note(path, "")?
+    s.load()
+    s.mode = .Edit
+    s.go(path, "")
+}
+
+priv fn State.follow(mut s: State, goes: vein.page.Goes, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    match goes {
+        .Nowhere => {}
+        .Note { path, heading } => s.go(path, heading),
+        .Missing { path: .Some(path) } => {
+            try { s.create(path)? } catch { why => return s.say(.Bad, why.message()) }
+            cmds.focus(editor_id())
+        }
+        .Missing { path: .None } => s.say(.Bad, "No note can have that name, so vein can't create it."),
+        .Web { url } => try { ui.desktop.open_url(url)? } catch { why => {
+            let _ = why
+            s.say(.Bad, "The browser didn't open “$url”.")
+        } }
+    }
+}
+
+/// Renames or moves an item and rewrites the links that led to it.
+priv fn State.relocate(mut s: State, m: vein.index.Move) needs { std.sys.Fs } fails { Refused } {
+    let .Some(vault) = s.vault.clone() else { return }
+    s.save()
+    if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
+    s.load()
+    let plan = s.index.plan(m)
+    try { vault.move_item(m)? } catch { why => fail Refused { why: why.message() } }
+    let failed = [m.apply_note(s.index.notes[id].path).text().to_owned() for id in plan.stuck]
+    let updated: u64 = 0
+    for edit in plan.edits {
+        let path = m.apply_note(s.index.notes[edit.note].path)
+        let base = s.index.notes[edit.note].text ?? ""
+        let done = try { vault.save(path, base, edit.text)? is .Done { .. } } catch { why => {
+            let _ = why
+            false
+        } }
+        if done { updated += 1 } else { failed.push(path.text().to_owned()) }
+    }
+    if std.mem.take(mut s.doc) is .Some(doc) {
+        doc.path = m.apply_note(doc.path)
+        s.doc = .Some(doc)
+    }
+    let open: Set<str> = Set.new()
+    for folder in s.expanded.items() { let _ = open.insert(m.apply(folder)) }
+    s.expanded = open
+    s.load()
+    if !failed.is_empty() { s.say(.Bad, "vein couldn't update the links in ${std.text.join(failed, ", ")}.") }
+    else if updated > 0 { s.say(.Info, "Updated links in $updated ${if updated == 1 { "note" } else { "notes" }}.") }
+}
+
+/// Does what the prompt asked with the name typed or the folder picked.
+priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<vein.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { Refused } {
+    let .Some(vault) = s.vault.clone() else { return }
+    let name = std.text.trim(prompt.name).clone()
+    match prompt.ask {
+        .NewNote { folder } => {
+            let path = try { folder.note(name)? } catch { why => fail Refused { why: why.message() } }
+            try { s.create(path)? } catch { why => fail Refused { why: why.message() } }
+            cmds.focus(editor_id())
+        }
+        .NewFolder { folder } => {
+            let path = try { folder.child(name)? } catch { why => fail Refused { why: why.message() } }
+            try { vault.create_folder(path)? } catch { why => fail Refused { why: why.message() } }
+            s.expand_to(folder)
+            s.load()
+        }
+        .Rename { item } => s.relocate(try { placed(item, item.parent(), name)? } catch { why => fail Refused { why: why.message() } })?
+        .Move { item } => if picked is .Some(folder) {
+            s.expand_to(folder)
+            s.relocate(try { placed(item, folder, item.title())? } catch { why => fail Refused { why: why.message() } })?
+        }
+        .Delete { item } => {
+            let holds_doc = s.doc is .Some(doc) && (item is .Note { path } && path == doc.path || item is .Folder { path: folder } && folder.holds(doc.path.text().to_owned()))
+            // Edits go into the file first, so the trash keeps them too.
+            if holds_doc && !s.leave() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
+            try { vault.trash(item)? } catch { why => fail Refused { why: why.message() } }
+            if holds_doc { s.doc = .None }
+            s.load()
+        }
+    }
+}
+
+/// `item` under a new name in `folder`.
+priv fn placed(item: vein.path.Item, folder: vein.path.FolderPath, name: str) -> vein.index.Move fails { vein.path.PathRefused } {
+    match item {
+        .Note { path } => .Note { from: path.clone(), to: folder.note(name)? },
+        .Folder { path } => .Folder { from: path.clone(), to: folder.child(name)? },
+    }
+}
+
+pub fn editor_id() -> ui.Id { ui.key("editor") }
+pub fn prompt_id() -> ui.Id { ui.key("prompt-name") }
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    match msg {
+        .PickFolder => {
+            let options = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }
+            let picked = try { ui.desktop.open_files(options)? } catch { why => {
+                let _ = why
+                return s.say(.Bad, "The folder picker didn't open.")
+            } }
+            if picked is .Some(folders) && !folders.is_empty() { s.open_vault(folders[0]) }
+        }
+        .DiskChanged => s.load(),
+        .Follow { goes } => s.follow(goes, mut cmds),
+        .Toggle { folder } => {
+            let path = folder.text().to_owned()
+            if !s.expanded.remove(path) { let _ = s.expanded.insert(path) }
+            s.arrange()
+            s.rev += 1
+        }
+        .ToggleMode => {
+            if s.doc is .None { return }
+            // From the graph, this brings the note back in the mode it had.
+            if s.screen is .Graph { s.screen = .Note } else { s.mode = if s.mode is .Read { .Edit } else { .Read } }
+            if s.mode is .Edit { cmds.focus(editor_id()) } else { s.save() }
+            s.read_page()
+        }
+        .ToggleGraph => if s.vault is .Some(_) { s.screen = if s.screen is .Note { .Graph } else { .Note } }
+        .Edit { op, top } => {
+            if s.sync() is .NotText { return }
+            let .Some(doc) = std.mem.take(mut s.doc) else { return }
+            let before = doc.editor.rev()
+            doc.editor.apply(op, top)
+            let after = doc.editor.rev()
+            s.doc = .Some(doc)
+            if before != after { cmds.after(std.time.millis(AUTOSAVE_MS), .Autosave { rev: after }) }
+        }
+        .Autosave { rev } => if s.doc is .Some(doc) && doc.editor.rev() == rev { s.save() }
+        .Save => s.save(),
+        .KeepMine => {
+            let .Some(doc) = std.mem.take(mut s.doc) else { return }
+            let disk = s.on_disk(doc.path)
+            let is_text = disk is .Some(.Some(_))
+            let is_gone = disk is .None
+            if disk is .Some(.Some(text)) { doc.base = text.clone() }
+            s.doc = .Some(doc)
+            // A file that is gone comes back, and one that is not text stays as it is.
+            if is_text { s.save() } else if s.save_copy(is_gone) { s.load() }
+        }
+        .UseDisk => {
+            let .Some(doc) = std.mem.take(mut s.doc) else { return }
+            let text = (s.on_disk(doc.path) ?? Option<str>.None) ?? ""
+            // One undo step, so the other version is still within reach.
+            doc.editor.replace_all(text)
+            doc.base = text
+            s.doc = .Some(doc)
+            s.read_page()
+        }
+        .CloseNote => if s.leave() {
+            s.doc = .None
+            s.load()
+        }
+        .Ask { ask } => {
+            let name = if ask is .Rename { item } { item.title() } else { "" }
+            if s.vault is .None { return }
+            s.prompt = .Some(Prompt { ask, name })
+            cmds.focus(prompt_id())
+        }
+        .Name { text } => if std.mem.take(mut s.prompt) is .Some(prompt) { s.prompt = .Some(Prompt { ask: prompt.ask, name: text }) }
+        .Answer { folder } => {
+            let .Some(prompt) = std.mem.take(mut s.prompt) else { return }
+            try { s.answer(prompt, folder, mut cmds)? } catch { no => s.prompt = .Some(Prompt { trouble: no.why, ..prompt }) }
+        }
+        .Cancel => s.prompt = .None,
+        .Dismiss => s.notice = .None,
+        .Tick => match s.screen {
+            .Graph => s.whole.graph.step(),
+            .Note => s.near.graph.step(),
+        }
+        .Graph { which, size, act } => {
+            let clicked = match which {
+                .Whole => s.whole.apply(size, act).map({ move i => s.whole.graph.nodes[i].clone() }),
+                .Near => s.near.apply(size, act).map({ move i => s.near.graph.nodes[i].clone() }),
+            }
+            let .Some(node) = clicked else { return }
+            s.follow(if node.missing { .Missing { path: node.path } } else if node.path is .Some(path) { .Note { path, heading: "" } } else { .Nowhere }, mut cmds)
+        }
+        .Quit => {
+            let held = s.notice is .Some(n) && n.tone is .QuitHeld
+            if s.leave() || held { return cmds.quit() }
+            let why = if s.notice is .Some(n) { n.text } else { "" }
+            s.say(.QuitHeld, "$why Quit again to close without saving.")
+        }
+    }
+}
