@@ -320,7 +320,7 @@ test "the graph opens the note that is clicked" {
         defer st.temp.close_quiet()
         st.cmd('g')
         let _ = st.s.whole.graph.settle()
-        let r = st.find("Graph of the vault, 4 notes and 3 links")?
+        let r = st.find("Graph of the vault: 4 notes, 0 missing, 3 links")?
         let size = vein.graph.Size { w: r.w, h: r.h }
         let node = st.s.whole.graph.find(vein.path.NotePath.parse("d.md")?) ?? 99
         let at = st.s.whole.view(size).to_view(size, vein.graph.Point { x: st.s.whole.graph.x[node], y: st.s.whole.graph.y[node] })
@@ -341,7 +341,7 @@ test "a graph of 600 notes draws every note and every link" {
         let g = st.s.whole.graph
         assert g.nodes.len() == 700
         assert g.edges.len() > 1100
-        let r = st.find("Graph of the vault, ${g.nodes.len()} notes and ${g.edges.len()} links")?
+        let r = st.find("Graph of the vault: 600 notes, 100 missing, ${g.edges.len()} links")?
         let size = vein.graph.Size { w: r.w, h: r.h }
         let camera = st.s.whole.view(size)
         let at = [camera.to_view(size, vein.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]

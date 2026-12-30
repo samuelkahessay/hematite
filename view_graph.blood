@@ -41,7 +41,9 @@ pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.
             }
         }
     }
-    v.describe_label("$name, ${g.nodes.len()} notes and ${g.edges.len()} links")
+    let missing: u64 = 0
+    for node in g.nodes { if node.missing { missing += 1 } }
+    v.describe_label("$name: ${g.nodes.len() - missing} notes, $missing missing, ${g.edges.len()} links")
     v.on_input { move e =>
         let room = vein.graph.Size { w: e.rect.w, h: e.rect.h }
         let here = vein.graph.Point { x: e.x, y: e.y }
