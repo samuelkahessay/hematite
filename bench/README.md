@@ -29,10 +29,11 @@ In zsh, write `${=APPS}` for `$APPS`. Wait a few minutes after `setup.py` before
 ## How it is kept fair
 
 - Every app opens the same generated notes, in a window of the same size, with the same much-linked note open.
+- Hematite shows the note for reading. The other three open it ready to edit. Obsidian starts without its side panels.
 - The apps take turns, and each round starts with another one, so other work on the Mac slows them all.
 - Every app has opened the notes once before anything is timed. Some keep an index between launches.
 - A launch counts only if no other app's window covered the one being timed. The scripts say how many were repeated.
-- `rename.py` counts the links on disk after each rename and stops if one is wrong. It covers Hematite and Obsidian only. Bloodstone has no way to be told to rename a note from outside, and Scoria does it only while it starts.
+- `rename.py` counts the links on disk after each rename and stops if one is wrong. It covers Hematite and Obsidian only.
 - Scoria and Bloodstone always open on the main screen. A small library, `place.m`, is loaded into them to put the window elsewhere before it is shown. The apps themselves are the released ones, unchanged.
 
 The notes are made up by `vault.py`, and the same size always gives the same files. They favour a few much-linked notes, as real vaults do. Real notes will give other numbers.
