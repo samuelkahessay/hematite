@@ -132,6 +132,18 @@ test "a link to a heading scrolls to it" {
     }
 }
 
+test "nothing sits under the window's own buttons" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "x")])?
+        defer st.temp.close_quiet()
+        let head = ui.key("root").child("body").child("sidebar").child("head")
+        let .Some(title) = st.w.rect_of(head.child("vault")) else { fail Unseen { name: "vault" } }
+        for r in [title, st.find("New note")?, st.find("New folder")?, st.find("Soil")?] {
+            assert r.x > 72.0 || r.y >= 28.0
+        }
+    }
+}
+
 test "with no vault, the window offers to open a folder" {
     provide { std.sys.Host, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "Clay.")])?

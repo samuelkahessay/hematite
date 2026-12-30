@@ -87,6 +87,7 @@ priv fn welcome(mut v: ui.View<vein.app.Msg>) {
 priv fn sidebar(mut v: ui.View<vein.app.Msg>, s: vein.app.State, name: str) {
     let side = v.style(ui.Style { bg: .Some(vein.look.SIDE) })
     v.col("sidebar", ui.Box { w: .Fixed { pt: vein.look.SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
+        v.spacer("bar", .Fill, .Fixed { pt: vein.look.TITLE_BAR_H })
         v.row("head", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
             one_line(mut v, "vault", name, vein.look.SIDEBAR_W - 88.0, vein.look.TEXT, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
