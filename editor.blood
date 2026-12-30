@@ -69,10 +69,13 @@ pub fn Editor.is_dragging(e: Editor) -> bool { e.dragging }
 
 pub fn Editor.selected(e: Editor) -> str { e.doc.text()[e.sel.start()..e.sel.end()].clone() }
 
-/// Replaces the bytes `start..end` and puts the caret after `text`.
-priv fn Editor.splice(mut e: Editor, start: u64, end: u64, text: str) {
+/// Replaces the bytes `start..end` and puts the caret after `text`. Returns whether that made an
+/// undo step: the document records nothing when the text stays the same.
+priv fn Editor.splice(mut e: Editor, start: u64, end: u64, text: str) -> bool {
     let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: start, caret: end }, text: text.clone() }
-    if e.doc.apply(e.doc.rev(), edit) is .Some(_) { e.set_caret(e.doc.last_caret() ?? start + text.len) }
+    let recorded = e.doc.apply(e.doc.rev(), edit) is .Some(_)
+    e.set_caret(if recorded { e.doc.last_caret() ?? start + text.len } else { start + text.len })
+    recorded
 }
 
 priv fn Editor.set_caret(mut e: Editor, at: u64) {
@@ -103,8 +106,7 @@ pub fn Editor.replace_all(mut e: Editor, text: str) {
 /// Redoes the current burst with new bounds, so it stays one undo step.
 priv fn Editor.amend(mut e: Editor, start: u64, end: u64, typed: str) {
     if e.burst is .Some(_) { let _ = e.doc.apply(e.doc.rev(), .Undo) }
-    e.splice(start, end, typed)
-    e.burst = .Some(Burst { start, end, typed: typed.clone() })
+    e.burst = if e.splice(start, end, typed) { .Some(Burst { start, end, typed: typed.clone() }) } else { .None }
 }
 
 /// Applies `op` to a view scrolled to `top`.
@@ -128,17 +130,17 @@ pub fn Editor.apply(mut e: Editor, op: Op, top: f32) {
         }
         .Newline => {
             e.burst = .None
-            e.splice(e.sel.start(), e.sel.end(), e.newline.clone())
+            let _ = e.splice(e.sel.start(), e.sel.end(), e.newline.clone())
         }
         .Insert { text } => {
             e.burst = .None
             let plain = std.text.replace(text, "\r\n", "\n")
-            e.splice(e.sel.start(), e.sel.end(), if e.newline == "\n" { plain } else { std.text.replace(plain, "\n", e.newline) })
+            let _ = e.splice(e.sel.start(), e.sel.end(), if e.newline == "\n" { plain } else { std.text.replace(plain, "\n", e.newline) })
         }
         .Backspace => {
             if !e.sel.is_empty() {
                 e.burst = .None
-                e.splice(e.sel.start(), e.sel.end(), "")
+                let _ = e.splice(e.sel.start(), e.sel.end(), "")
             } else if e.burst is .Some(b) && b.typed.len > 0 {
                 let keep = std.text.prev_grapheme(b.typed, b.typed.len)
                 e.amend(b.start, b.end, b.typed[0..keep].clone())
@@ -150,7 +152,7 @@ pub fn Editor.apply(mut e: Editor, op: Op, top: f32) {
         .Erase { to } => {
             e.burst = .None
             if e.sel.is_empty() { e.sel = ui.doc.Selection { anchor: e.sel.caret, caret: to } }
-            e.splice(e.sel.start(), e.sel.end(), "")
+            let _ = e.splice(e.sel.start(), e.sel.end(), "")
         }
         .Go { to, extend, goal: keep } => {
             e.burst = .None

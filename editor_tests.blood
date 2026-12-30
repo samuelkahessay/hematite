@@ -109,3 +109,61 @@ test "words are found from anywhere inside or beside them" {
     assert word_start(text, 9) == 4
     assert word_start(text, text.len) == 14
 }
+
+priv fn keys(text: str) -> Vec<Op> { [Op.Type { text: text[i..i + 1].clone() } for i in 0..text.len] }
+
+test "erasing all of a new word leaves the words before it alone" {
+    let e = typed("", keys("hello w"))
+    e.apply(.Backspace, 0.0)
+    assert e.text() == "hello "
+    assert e.sel.caret == 6
+    e.apply(.Type { text: "x" }, 0.0)
+    assert e.text() == "hello x"
+    e.apply(.Backspace, 0.0)
+    e.apply(.Backspace, 0.0)
+    assert e.text() == "hello"
+
+    let empty = typed("", [.Type { text: "w" }, .Backspace, .Backspace, .Type { text: "a" }])
+    assert empty.text() == "a"
+}
+
+test "typing the text that is selected puts the caret after it" {
+    let e = typed("one a", [.Select { anchor: 4, caret: 5 }, .Type { text: "a" }, .Type { text: "b" }])
+    assert e.text() == "one ab"
+    assert e.sel.caret == 6
+}
+
+test "any run of keys edits the text as a plain string would" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let e = Editor.new("one two")
+    let (text, anchor, caret) = ("one two", 0u64, 0u64)
+    for _ in 0..random.pick(40) {
+        let (lo, hi) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+        let (from, to, put) = (lo, hi, "")
+        match random.pick(8) {
+            0 | 1 | 2 => {
+                put = ["a", "b", " "][random.pick(3)].clone()
+                e.apply(.Type { text: put.clone() }, 0.0)
+            }
+            3 | 4 | 5 => {
+                if lo == hi && lo > 0 { from = lo - 1 }
+                e.apply(.Backspace, 0.0)
+            }
+            6 => {
+                put = ["", "c d"][random.pick(2)].clone()
+                e.apply(.Insert { text: put.clone() }, 0.0)
+            }
+            _ => {
+                anchor = random.pick(text.len + 1)
+                caret = random.pick(text.len + 1)
+                e.apply(.Select { anchor, caret }, 0.0)
+                continue
+            }
+        }
+        text = "${text[0..from]}$put${text[to..text.len]}"
+        caret = from + put.len
+        anchor = caret
+        assert e.text() == text
+        assert e.sel.caret == caret && e.sel.anchor == anchor
+    }
+}
