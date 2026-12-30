@@ -267,6 +267,7 @@ priv fn file_link(b: [u8], dest: Dest, style: Style, span: Span, label: Span) ->
 /// Every link to a file in the text of one Markdown block, ordered by where it starts. Images
 /// count, as embeds. An image can sit inside another link's label. Spans index `b`.
 pub fn in_text(b: [u8]) -> Vec<Link> {
+    if std.bytes.find_byte(b, 0, b.len, '[') == b.len { return [] }
     let out: Vec<Link> = []
     let open: Vec<u64> = []
     // Where the last link of any kind started: links do not nest, and the inner one wins.
@@ -353,11 +354,14 @@ priv fn is_fence(b: [u8], start: u64, end: u64) -> bool {
 }
 
 /// Reference definitions in the lines no block claimed.
-priv fn definitions(source: [u8], from: u64, to: u64, mut out: Vec<Link>) {
+priv fn definitions(source: [u8], from: u64, to: u64, shift: u64, mut out: Vec<Link>) {
+    if std.bytes.find_byte(source, from, to, '[') >= to { return }
     let at = from
     while at < to {
         let end = line_end(source, at)
-        if definition_at(source, at, end) is .Some(link) { out.push(link) }
+        if definition_at(source, at, end) is .Some(link) {
+            out.push(shifted(move link, shift))
+        }
         at = end
     }
 }
@@ -373,41 +377,64 @@ priv fn definition_at(source: [u8], start: u64, end: u64) -> Option<Link> {
     file_link(b, dest, .Definition { angle: dest.angle }, Span { start: i, end: dest.end }, Span { start: i + 1, end: close })
 }
 
+priv fn map_span(batch: md.Batch, piece_start: u64, shift: u64, s: Span) -> Span {
+    let mapped = batch.source_span(md.Span { start: s.start + piece_start, end: s.end + piece_start })
+    Span { start: mapped.start + shift, end: mapped.end + shift }
+}
+
+priv fn scan_piece(batch: md.Batch, piece: md.Span, shift: u64, mut out: Vec<Link>) {
+    let slice = piece.slice(batch.text)
+    if std.bytes.find_byte(slice, 0, slice.len, '[') == slice.len { return }
+    for link in move in_text(slice) {
+        out.push(Link {
+            span: map_span(batch, piece.start, shift, link.span),
+            label: map_span(batch, piece.start, shift, link.label),
+            path: map_span(batch, piece.start, shift, link.path),
+            ..link
+        })
+    }
+}
+
 /// `in_text` over a whole note, reference definitions and frontmatter included. Spans index `source`.
 pub fn scan(source: str) -> Vec<Link> {
+    let src: [u8] = source
+    if std.bytes.find_byte(src, 0, src.len, '[') == src.len { return [] }
     let out: Vec<Link> = []
     let from: u64 = 0
     if frontmatter(source) is .Some(front) {
         let at = front.body.start
-        for link in in_text(source[at..front.body.end]) {
-            out.push(moved(link) { s => Span { start: s.start + at, end: s.end + at } })
+        for link in move in_text(src[at..front.body.end]) {
+            out.push(shifted(move link, at))
         }
         from = front.end
     }
-    let body = source[from..source.len]
+    let body: view str = source[from..source.len]
+    let body_bytes: [u8] = body
+    if std.bytes.find_byte(body_bytes, 0, body_bytes.len, '[') == body_bytes.len { return out }
     let claimed: u64 = 0
-    let found: Vec<Link> = []
     md.parse_events(body, .Gfm) { batch, mut _ =>
         for i in 0..batch.events.len {
-            let (text, whole) = match batch.events[i] {
-                .Para { text, .. } | .Heading { text, .. } | .Raw { text } | .Table { text, .. } => (text, batch.source_span(text)),
-                .Code { .. } => (md.Span { start: 0, end: 0 }, batch.sources[i]),
+            let (text, whole, is_table) = match batch.events[i] {
+                .Para { text, .. } | .Heading { text, .. } | .Raw { text } => (text, batch.source_span(text), false),
+                .Table { text, .. } => (text, batch.source_span(text), true),
+                .Code { .. } => (md.Span { start: 0, end: 0 }, batch.sources[i], false),
                 _ => continue,
             }
-            if whole.start > claimed { definitions(body, claimed, whole.start, mut found) }
+            if whole.start > claimed { definitions(body_bytes, claimed, whole.start, from, mut out) }
             claimed = std.num.max(claimed, whole.end)
-            for piece in block_pieces(batch.events[i], text, batch.text) {
-                for link in in_text(piece.slice(batch.text)) {
-                    found.push(moved(link) { s =>
-                        let mapped = batch.source_span(md.Span { start: s.start + piece.start, end: s.end + piece.start })
-                        Span { start: mapped.start, end: mapped.end }
-                    })
+            if is_table {
+                let at = text.start
+                while at < text.end {
+                    let end = std.bytes.find_byte(batch.text, at, text.end, '\n')
+                    scan_piece(batch, md.Span { start: at, end }, from, mut out)
+                    at = end + 1
                 }
+            } else if !text.is_empty() {
+                scan_piece(batch, text, from, mut out)
             }
         }
     }
-    definitions(body, claimed, body.len, mut found)
-    for link in found { out.push(moved(link) { s => Span { start: s.start + from, end: s.end + from } }) }
+    definitions(body_bytes, claimed, body_bytes.len, from, mut out)
     out
 }
 
@@ -425,6 +452,12 @@ pub fn block_pieces(event: md.Block, text: md.Span, b: [u8]) -> Vec<md.Span> {
     rows
 }
 
-priv fn moved(link: Link, place: Span -> Span) -> Link {
-    Link { span: place(link.span), label: place(link.label), path: place(link.path), ..link.clone() }
+priv fn shifted(move link: Link, delta: u64) -> Link {
+    if delta == 0 { return link }
+    Link {
+        span: Span { start: link.span.start + delta, end: link.span.end + delta },
+        label: Span { start: link.label.start + delta, end: link.label.end + delta },
+        path: Span { start: link.path.start + delta, end: link.path.end + delta },
+        ..link
+    }
 }

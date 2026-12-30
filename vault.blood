@@ -103,8 +103,10 @@ priv fn Vault.look(v: Vault, path: str) -> std.sys.Stat needs { std.sys.Fs } fai
 
 /// The text of the file at `path`, or `.None` when it is not UTF-8.
 priv fn Vault.text_of(v: Vault, path: str) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
-    let bytes = try { std.sys.Fs.read(v.absolute(path))? } catch { why => fail failed(path, why) }
-    try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .None }
+    try { .Some(std.sys.Fs.read_text(v.absolute(path))?) } catch {
+        std.Malformed { .. } => .None,
+        why => fail failed(path, why),
+    }
 }
 
 /// Reads the vault, reusing the notes in `known` whose files have not changed.

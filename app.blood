@@ -171,19 +171,20 @@ pub fn State.is_moving(s: State) -> bool {
 priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice { text: text.clone(), tone }) }
 
 pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
+    s.open_vault_at(folder, .None)
+}
+
+priv fn State.open_vault_at(mut s: State, folder: str, open_note: Option<str>) needs { std.sys.Fs } {
     if !s.leave() { return }
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
     s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, ..State.new() }
-    s.load()
+    s.load_and_open(open_note)
 }
 
 /// Opens the vault and the note a session left open. A note that is gone is left out.
 pub fn State.resume(mut s: State, last: hematite.session.Session) needs { std.sys.Fs } {
     let .Some(folder) = last.vault else { return }
-    s.open_vault(folder)
-    let .Some(note) = last.note else { return }
-    let here = [n.path.clone() for n in s.index.notes if n.path.text() == note]
-    if !here.is_empty() { s.go(here[0], "") }
+    s.open_vault_at(folder, last.note)
 }
 
 /// What `resume` needs to get back here.
@@ -196,14 +197,24 @@ pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematit
 }
 
 /// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
-priv fn State.load(mut s: State) needs { std.sys.Fs } {
+priv fn State.load(mut s: State) needs { std.sys.Fs } { s.load_and_open(.None) }
+
+priv fn State.load_and_open(mut s: State, open_note: Option<str>) needs { std.sys.Fs } {
     let .Some(vault) = s.vault.clone() else { return }
     let known = std.mem.replace(mut s.index, hematite.index.Index.empty()).notes
     let listing = vault.load(move known)
     s.index = hematite.index.Index.new(listing.notes, listing.files)
     s.folders = listing.folders
     if !listing.unread.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(listing.unread, ", ")}.") }
-    s.settle_doc()
+    if open_note is .Some(wanted) {
+        if try { hematite.path.NotePath.parse(wanted)? } is .Ok(path) && s.on_disk(path) is .Some(text) {
+            let source = text ?? ""
+            s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
+            s.expand_to(path.folder())
+        }
+    } else {
+        s.settle_doc()
+    }
     s.arrange()
     let whole = hematite.graph.Graph.whole(s.index)
     s.whole.show(whole)
