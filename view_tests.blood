@@ -19,7 +19,7 @@ priv fn stage(files: Vec<(str, str)>) -> Stage needs { std.sys.Fs, std.sys.Env }
     for file in files {
         let path = temp.join(file.0)?
         std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
-        std.sys.write_text(path, file.1)?
+        std.sys.Fs.write_atomic(path, file.1)?
     }
     let s = vein.app.State.new()
     s.open_vault(temp.path())
@@ -49,7 +49,7 @@ priv fn Stage.changed(mut st: Stage) needs { std.sys.Fs, ui.desktop.Host } {
     st.draw()
 }
 
-priv fn Stage.put(st: Stage, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(st.temp.join(path)?, text)? }
+priv fn Stage.put(st: Stage, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(st.temp.join(path)?, text)? }
 priv fn Stage.disk(st: Stage, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let full = st.temp.join(path)?
     if std.sys.Fs.exists(full)? { std.sys.Fs.read_text(full)? } else { "(no file)" }
@@ -113,6 +113,22 @@ test "clicking the tree and links moves between notes" {
         assert st.open_note() == "Soil.md"
         st.click("Compost")?
         assert st.open_note() == "Beds/Compost.md"
+    }
+}
+
+test "a link to a heading scrolls to it" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let long = std.text.join(["Paragraph $i.\n" for i in 0..60], "\n")
+        let st = stage([("a.md", "[[b#Part two]]"), ("b.md", "# Part one\n\n$long\n## Part two\n\n$long")])?
+        defer st.temp.close_quiet()
+        st.click("a")?
+        st.click("b#Part two")?
+        assert st.open_note() == "b.md"
+        assert st.find("Part two")?.y > 780.0
+        assert arrive(mut st.w, st.s)
+        st.draw()
+        let y = st.find("Part two")?.y
+        assert y > 46.0 && y < 120.0
     }
 }
 

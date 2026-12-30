@@ -141,8 +141,7 @@ priv fn middle(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32, h: f32) 
     }
     if s.mode is .Edit { return source(mut v, doc.editor, w, room) }
     let measure = std.f32.max(std.f32.min(w - 64.0, vein.look.MEASURE), 120.0)
-    // The key holds the path, so each note keeps its own place.
-    v.scroll("page ${doc.path.text()}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.scroll(page_key(doc.path), ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("sheet", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets { top: 26.0, bottom: 80.0 } }) { mut v =>
             v.col_rev("text", s.rev * 65_536 + measure.to_u64(), ui.Box { w: .Fixed { pt: measure } }) { mut v =>
                 if s.page.is_empty() { styled(mut v, "blank", "This note is empty. Press ⌘E to write in it.", vein.look.SOFT, 15.0) }
@@ -151,6 +150,25 @@ priv fn middle(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32, h: f32) 
         }
     }
 }
+
+/// The key holds the path, so each note keeps its own place.
+priv fn page_key(path: vein.path.NotePath) -> str { "page ${path.text()}" }
+
+/// Scrolls the page to the heading a followed link asked for. Returns false while the page has
+/// not been laid out yet.
+pub fn arrive(mut w: ui.Scene<vein.app.Msg>, s: vein.app.State) -> bool {
+    let .Some(doc) = s.doc else { return true }
+    let .Some(block) = vein.page.heading_at(s.page, s.heading) else { return true }
+    let page = ui.key("root").child("body").child("middle").child(page_key(doc.path))
+    let sheet = page.child("sheet")
+    let .Some(view) = w.rect_of(page) else { return false }
+    let .Some(all) = w.rect_of(sheet) else { return false }
+    let .Some(at) = w.rect_of(ui.Id.index(sheet.child("text"), block)) else { return false }
+    if w.eph.scroll_by(page, at.y - view.y - ARRIVE_GAP, std.f32.max(all.h - view.h, 0.0), w.now_ns) { w.invalidate() }
+    true
+}
+
+priv const ARRIVE_GAP: f32 = 12.0
 
 priv fn hint(mut v: ui.View<vein.app.Msg>, text: str) {
     v.col("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => styled(mut v, "text", text, vein.look.SOFT, 14.0) }

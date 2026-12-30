@@ -79,7 +79,7 @@ pub struct State {
     pub doc: Option<Doc> = .None
     /// The open note, laid out for reading.
     pub page: Vec<vein.page.Block> = []
-    /// The heading a followed link asked for.
+    /// The heading a followed link asked for, until the page has scrolled to it.
     pub heading: str = ""
     pub mode: Mode = .Read
     pub screen: Screen = .Note
@@ -106,6 +106,8 @@ pub enum Msg {
     KeepMine
     UseDisk
     CloseNote
+    /// The page is where the followed link asked.
+    Arrived
     Ask { ask: Ask }
     Name { text: str }
     /// Answers the prompt. `folder` is the place picked for a move.
@@ -460,6 +462,7 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
             s.doc = .None
             s.load()
         }
+        .Arrived => s.heading = "",
         .Ask { ask } => {
             let name = if ask is .Rename { item } { item.title() } else { "" }
             if s.vault is .None { return }

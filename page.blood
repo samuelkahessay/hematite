@@ -332,3 +332,21 @@ priv fn table_rows(batch: md.Batch, text: md.Span, columns: u64, ix: vein.index.
     }
     rows
 }
+
+/// The block of the heading a link names. Letters and digits decide, so `#Next steps` and
+/// `#next-steps` both find "Next steps". `#One#Two` names the last part.
+pub fn heading_at(blocks: Vec<Block>, heading: str) -> Option<u64> {
+    let last = std.text.rskip_bytes(heading, heading.len) { b => b != '#' }
+    let want = letters(heading[last..heading.len])
+    if want.len == 0 { return .None }
+    for i in 0..blocks.len() {
+        if blocks[i].content is .Heading { runs, .. } && letters(std.text.join([r.text.clone() for r in runs], "")) == want { return .Some(i) }
+    }
+    .None
+}
+
+priv fn letters(s: view str) -> str {
+    let out = std.text.Builder.with_capacity(s.len)
+    for c in vein.path.fold(s).chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
+    out.finish()
+}

@@ -99,3 +99,10 @@ test "inline styles and links" {
         assert shown(source)? == want
     }
 }
+
+test "a link's heading is found however it is spelled" {
+    let blocks = parse("# Plan\n\n## Next *steps*!\n\ntext\n\n## Été 2027\n", vein.index.Index.new([], []), vein.path.NotePath.parse("a.md")?)
+    for (heading, want) in [("Next steps!", Option<u64>.Some(1)), ("next-steps", .Some(1)), ("Plan#Next steps", .Some(1)), ("ÉTÉ 2027", .Some(3)), ("Nowhere", .None), ("", .None)] {
+        assert heading_at(blocks, heading) == want
+    }
+}
