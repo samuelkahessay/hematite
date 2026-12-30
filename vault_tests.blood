@@ -7,7 +7,7 @@ priv fn filled(files: Vec<(str, str)>) -> std.r#test.TempDir needs { std.sys.Fs,
     for file in files {
         let path = temp.join(file.0)?
         std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
-        std.sys.write_text(path, file.1)?
+        std.sys.Fs.write_atomic(path, file.1)?
     }
     temp
 }
@@ -51,9 +51,9 @@ test "a second load picks up changes and keeps the rest" {
         let root = temp.path()
         let v = Vault.open(root)?
         let first = v.load([])
-        std.sys.write_text("$root/b.md", "TWO")?
+        std.sys.Fs.write_atomic("$root/b.md", "TWO")?
         std.sys.Fs.remove("$root/c.md")?
-        std.sys.write_text("$root/d.md", "four")?
+        std.sys.Fs.write_atomic("$root/d.md", "four")?
         let second = v.load(first.notes)
         assert note_paths(second) == ["a.md", "b.md", "d.md"]
         let texts = [(n.text ?? "").clone() for n in second.notes]
@@ -88,7 +88,7 @@ test "save writes only what changed, and never over someone else's edit" {
         assert std.sys.Fs.lstat("$root/a.md")? == before
         assert v.save(a, "one\r\ntwo\n", "one\r\nTWO\n")? is .Done { .. }
         assert std.sys.Fs.read_text("$root/a.md")? == "one\r\nTWO\n"
-        std.sys.write_text("$root/a.md", "outside")?
+        std.sys.Fs.write_atomic("$root/a.md", "outside")?
         assert v.save(a, "one\r\nTWO\n", "mine")? == .Changed
         assert std.sys.Fs.read_text("$root/a.md")? == "outside"
         std.sys.Fs.remove("$root/a.md")?

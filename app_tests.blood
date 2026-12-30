@@ -12,14 +12,14 @@ priv fn bench(files: Vec<(str, str)>) -> Bench needs { std.sys.Fs, std.sys.Env }
     for file in files {
         let path = temp.join(file.0)?
         std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
-        std.sys.write_text(path, file.1)?
+        std.sys.Fs.write_atomic(path, file.1)?
     }
     let s = State.new()
     s.open_vault(temp.path())
     Bench { temp, s }
 }
 
-priv fn Bench.put(b: Bench, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(b.temp.join(path)?, text)? }
+priv fn Bench.put(b: Bench, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(b.temp.join(path)?, text)? }
 priv fn Bench.disk(b: Bench, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.text.from_utf8(std.sys.Fs.read(b.temp.join(path)?)?)? }
 priv fn Bench.has(b: Bench, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(b.temp.join(path)?)? }
 

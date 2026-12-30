@@ -87,7 +87,7 @@ priv fn node_mark(node: vein.graph.Node, at: vein.graph.Point, r: f32, current: 
     let ink = if node.missing { vein.look.MISSING } else if current || hovered { vein.look.ACCENT } else { NODE }
     ui.PaintRect {
         at: ui.Rect.new(at.x - grown, at.y - grown, grown * 2.0, grown * 2.0)
-        fill: if node.missing { vein.look.GROUND.with_alpha(alpha) } else { ink.with_alpha(alpha) }
+        fill: if node.missing { vein.look.GROUND } else { ink.with_alpha(alpha) }
         radius: grown
         border_w: if node.missing { std.f32.clamp(grown * 0.35, 1.0, 2.0) } else { 0.0 }
         border_color: ink.with_alpha(alpha)

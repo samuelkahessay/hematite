@@ -13,7 +13,38 @@ pub fn sample(n: u64) -> vein.index.Index fails { vein.path.PathRefused } {
     vein.index.Index.new(notes, [])
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Clock } fails { vein.path.PathRefused, std.sys.IoError } {
+/// Draws the graph of `n` notes while it settles, off screen but with the real renderer.
+priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, ui.WindowHost, ui.desktop.Host } fails { vein.path.PathRefused, std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("vein-bench")?
+    defer temp.close_quiet()
+    let root = temp.path()
+    for note in sample(n)?.notes {
+        std.sys.Fs.make_dir_all("$root/${note.path.folder().text()}")?
+        std.sys.Fs.write_atomic("$root/${note.path.text()}", note.text ?? "")?
+    }
+    let r = ui.app.Runner.open_headless<ui.app.Main, vein.app.Msg>(.Retina2x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    let s = vein.app.State.new()
+    let start = std.sys.Clock.now()
+    s.open_vault(root)
+    let loaded = std.sys.Clock.now()
+    // The first turn opens the window, which messages need.
+    let _ = vein.window.turn(mut r, mut s)
+    vein.window.send(mut r, mut s, .ToggleGraph)
+    let _ = vein.window.turn(mut r, mut s)
+    let ready = std.sys.Clock.now()
+    let count: u64 = 0
+    while s.is_moving() {
+        vein.window.send(mut r, mut s, .Tick)
+        let _ = vein.window.turn(mut r, mut s)
+        count += 1
+    }
+    let took = std.sys.Clock.now() - ready
+    std.sys.Stdio.write_out("$n notes: opened in ${(loaded - start) / 1_000_000} ms, $count frames, ${took / std.num.max(count, 1) / 1000} us per frame, layout included\n")?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { vein.path.PathRefused, std.sys.IoError } {
     for n in [600u64, 2000, 5000] {
         let g = vein.graph.Graph.whole(sample(n)?)
         let steps: u64 = if n == 600 { 1000 } else { 40 }
@@ -22,4 +53,5 @@ pub fn main() needs { std.sys.Stdio, std.sys.Clock } fails { vein.path.PathRefus
         let took = std.sys.Clock.now() - start
         std.sys.Stdio.write_out("$n notes, ${g.nodes.len()} nodes, ${g.edges.len()} edges: $ran steps, ${took / ran / 1000} us per step\n")?
     }
+    provide { ui.WindowHost, ui.desktop.Host.Memory } { frames(600)? }
 }
