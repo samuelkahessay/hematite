@@ -404,14 +404,31 @@ pub fn Vault.create_folder(v: Vault, folder: hematite.path.FolderPath) needs { s
 /// Replaces the text of the file at `path` in one step, unless the file has stopped holding
 /// `base`. The new text goes into a copy, because a copy keeps the Finder tags, permissions and
 /// creation date that a new file would not have. The copy waits under a hidden name beside the
-/// note, so a crash leaves the old file whole.
-priv fn replace(path: str, base: str, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let (process, _) = std.sys.Fs.temp_seed(".hematite-save")
-    let next = "${path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }]}.hematite-save-$process"
+/// note, so a crash leaves the old file whole. Each save gets its own hidden name so saves in the
+/// same folder can run on several threads without colliding.
+priv fn replace(path: str, base: str, text: str, tag: u64 = 0) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let (process, nonce) = std.sys.Fs.temp_seed(".hematite-save")
+    let next = "${path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }]}.hematite-save-$process-$nonce-$tag"
     defer { let _ = try std.sys.Fs.remove(next) }
-    let _ = std.sys.Fs.copy_file_with(path, next, std.sys.CopyOptions {})?
+    copy_onto(path, next)?
     fill(next, text)?
     swap(next, path, base)?
+}
+
+/// Copies `path` to a new file at `next`, keeping tags, permissions and creation date. Uses APFS
+/// `fclonefileat` directly on native disks so saves skip `copy_file_with`'s extra canonical-path
+/// walks and intermediate temporary rename, falling back to `copy_file_with` elsewhere.
+priv fn copy_onto(path: str, next: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) { fail std.sys.io(.Invalid, path) }
+    // Skip fclonefileat when source has setuid/setgid/sticky bits (0o7000) or on virtual Fs.
+    if std.sys.Fs.native_fd(fd) is .Some(_) && (st.mode & 3584u16) == 0u16 {
+        let cloned = try { std.os.clone_file_fd_to_path(fd, next)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, next) }
+        if cloned { return }
+    }
+    let _ = std.sys.Fs.copy_file_with(path, next, std.sys.CopyOptions {})?
 }
 
 /// Puts the file at `next` where the one at `path` is, unless that one no longer holds `base`.
@@ -423,7 +440,7 @@ priv fn swap(next: str, path: str, base: str) -> bool needs { std.sys.Fs } fails
         std.sys.Fs.rename(next, path)?
         return true
     } }
-    let expected = try { std.sys.Fs.read(next)? == std.bytes.of_str(base) } catch { std.sys.IoError { .. } => false }
+    let expected = try { std.sys.Fs.read_text(next)? == base } catch { std.sys.IoError { .. } | std.Malformed { .. } => false }
     if !expected { std.sys.Fs.exchange(next, path)? }
     expected
 }
@@ -448,10 +465,14 @@ pub enum Saved {
 }
 
 /// Replaces the note's text in one step, but only while the file still holds `base`.
-pub fn Vault.save(v: Vault, path: hematite.path.NotePath, base: str, text: str) -> Saved needs { std.sys.Fs } fails { Trouble } {
+pub fn Vault.save(v: Vault, path: hematite.path.NotePath, base: str, text: str) -> Saved needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    v.save_as(path, base, text, 0)?
+}
+
+priv fn Vault.save_as(v: Vault, path: hematite.path.NotePath, base: str, text: str, tag: u64) -> Saved needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
     if v.check_save(path, base, text)? is .Some(why) { return why }
     let name = path.text().to_owned()
-    let done = try { replace(v.absolute(name), base, text)? } catch { why => {
+    let done = try { replace(v.absolute(name), base, text, tag)? } catch { why => {
         if why.kind is .NotFound { return .Gone }
         fail failed(name, why)
     } }
@@ -481,24 +502,76 @@ pub struct Moved {
     pub failed: Vec<str>
 }
 
-/// Renames or moves an item and rewrites the links to it that `ix` holds. A note that no longer
-/// has the text `ix` read is left alone. A dry run gives the same answer and writes nothing.
-pub fn Vault.move_linked(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs } fails { Trouble } {
-    let plan = ix.plan(m)
-    if dry { v.check_move(m)? } else { v.move_item(m)? }
+/// How many threads rewrite notes at once. On APFS, 3 threads saturate `F_BARRIERFSYNC` without
+/// fighting over the volume's transaction journal.
+priv const WRITERS: u64 = 3
+
+/// How many edits a thread claims at a time so one slow thread cannot hold up the rest.
+priv const EDITS_EACH: u64 = 24
+
+priv fn Vault.apply_edit(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, edit: hematite.index.Edit, dry: bool, tag: u64) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let old = ix.notes[edit.note].path
+    let new = m.apply_note(old)
+    let base = ix.notes[edit.note].text() ?? ""
+    try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save_as(new, base, edit.text, tag)? is .Done { .. } } } catch { why => {
+        let _ = why
+        false
+    } }
+}
+
+priv fn collect_moved(ix: hematite.index.Index, m: hematite.index.Move, plan: hematite.index.Plan, done: Vec<bool>) -> Moved {
     let out = Moved { changed: [], failed: [m.apply_note(ix.notes[id].path).text().to_owned() for id in plan.stuck] }
-    for edit in plan.edits {
-        let old = ix.notes[edit.note].path
-        let new = m.apply_note(old)
-        let base = ix.notes[edit.note].text() ?? ""
-        let done = try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save(new, base, edit.text)? is .Done { .. } } } catch { why => {
-            let _ = why
-            false
-        } }
-        let path = new.text().to_owned()
-        if done { out.changed.push(path) } else if !out.failed.contains(path) { out.failed.push(path) }
+    for i in 0..plan.edits.len() {
+        let path = m.apply_note(ix.notes[plan.edits[i].note].path).text().to_owned()
+        if done[i] { out.changed.push(path) } else if !out.failed.contains(path) { out.failed.push(path) }
     }
     out
+}
+
+/// Renames or moves an item and rewrites the links to it that `ix` holds. A note that no longer
+/// has the text `ix` read is left alone. A dry run gives the same answer and writes nothing.
+pub fn Vault.move_linked(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let plan = ix.plan(m)
+    if dry { v.check_move(m)? } else { v.move_item(m)? }
+    let done = [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in 0..plan.edits.len()]
+    collect_moved(ix, m, plan, done)
+}
+
+/// `move_linked` on several threads, preserving the exact order of `changed` and `failed`.
+pub fn Vault.move_linked_fast(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Trouble } {
+    let plan = ix.plan(m)
+    if dry { v.check_move(m)? } else { v.move_item(m)? }
+    let n = plan.edits.len()
+    if n < WRITERS * 2 {
+        let done = [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in 0..n]
+        return collect_moved(ix, m, plan, done)
+    }
+    // Small chunks let the pool rebalance when a thread wakes late or stalls; stepping across
+    // `WRITERS` bands keeps active threads in different folders when there are several.
+    let chunks = std.num.max(WRITERS, (n + EDITS_EACH - 1) / EDITS_EACH)
+    let per_band = (chunks + WRITERS - 1) / WRITERS
+    let order: Vec<u64> = Vec.with_capacity(chunks)
+    for row in 0..per_band {
+        for band in 0..WRITERS {
+            let chunk = band * per_band + row
+            if chunk < chunks { order.push(chunk) }
+        }
+    }
+    let parts = std.tasks.for_n_bounded(chunks, WRITERS) { k =>
+        let chunk = order[k]
+        let start = chunk * n / chunks
+        let end = (chunk + 1) * n / chunks
+        [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in start..end]
+    }
+    let by_chunk: Vec<Vec<bool>> = [[] for _ in 0..chunks]
+    let k: u64 = 0
+    for part in move parts {
+        by_chunk[order[k]] = part
+        k += 1
+    }
+    let done: Vec<bool> = Vec.with_capacity(n)
+    for part in move by_chunk { for ok in part { done.push(ok) } }
+    collect_moved(ix, m, plan, done)
 }
 
 /// Renames or moves a note or folder, never over an existing one. Changing only the case of a

@@ -22,7 +22,7 @@ priv fn note_paths(l: Listing) -> Vec<str> {
 }
 
 test "load finds notes at any depth and skips hidden entries and links to folders" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([
             ("a.md", "[[b]]"), ("deep/er/b.md", "x"), ("deep/pic.png", "p"), (".hidden.md", "h"), (".trash/old.md", "o"),
             (".config/n.md", "c"), ("deep/.secret/s.md", "s"),
@@ -45,7 +45,7 @@ test "load finds notes at any depth and skips hidden entries and links to folder
 }
 
 test "a second load picks up changes and keeps the rest" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "one"), ("b.md", "two"), ("c.md", "three")])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -63,7 +63,7 @@ test "a second load picks up changes and keeps the rest" {
 }
 
 test "a note that is not UTF-8 has no text and is never written" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -77,7 +77,7 @@ test "a note that is not UTF-8 has no text and is never written" {
 }
 
 test "save writes only what changed, and never over someone else's edit" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "one\r\ntwo\n")])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -100,7 +100,7 @@ test "save writes only what changed, and never over someone else's edit" {
 }
 
 test "a write that comes in while a save is under way is kept" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "theirs"), (".next", "mine")])?
         defer temp.close_quiet()
         let (path, next) = (temp.join("a.md")?, temp.join(".next")?)
@@ -116,7 +116,7 @@ test "a write that comes in while a save is under way is kept" {
 }
 
 test "only one command holds the vault at a time" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([])?
         defer temp.close_quiet()
         let v = Vault.open(temp.path())?
@@ -131,7 +131,7 @@ test "only one command holds the vault at a time" {
 }
 
 test "create never overwrites, and makes the folders it needs" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "keep")])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -148,7 +148,7 @@ test "create never overwrites, and makes the folders it needs" {
 }
 
 test "nothing is written through a symlink" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let outside = filled([("o.md", "outside")])?
         defer outside.close_quiet()
         let temp = filled([("a.md", "a")])?
@@ -173,7 +173,7 @@ test "nothing is written through a symlink" {
 }
 
 test "rename and move refuse to overwrite but allow a change of case" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c"), ("other/c.md", "other")])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -196,7 +196,7 @@ test "rename and move refuse to overwrite but allow a change of case" {
 }
 
 test "a move rewrites the notes it can, names the rest, and a dry run says the same" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([
             ("Old.md", "[me](Old.md)"), ("in/a.md", "[[Old]] é"), ("changed.md", "[[Old]]"), ("gone.md", "[[Old]]"),
             ("locked.md", "[[Old]]"), ("shut/b.md", "[[Old]]"), (".real.md", "[[Old]]"), ("other.md", "Old"),
@@ -232,7 +232,7 @@ test "a move rewrites the notes it can, names the rest, and a dry run says the s
 }
 
 test "a move that can't happen fails the same way in a dry run" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let outside = filled([])?
         defer outside.close_quiet()
         let temp = filled([("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c"), ("shut/d.md", "d")])?
@@ -264,7 +264,7 @@ test "a move that can't happen fails the same way in a dry run" {
 }
 
 test "the trash keeps every deleted item under its own name" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "1"), ("x/a.md", "2"), ("y/a.md", "3"), ("dir/a.md", "4"), ("z/dir/b.md", "5")])?
         defer temp.close_quiet()
         let root = temp.path()
@@ -284,7 +284,7 @@ test "the trash keeps every deleted item under its own name" {
 }
 
 test "open refuses what is not a folder" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "")])?
         defer temp.close_quiet()
         let missing = try { let _ = Vault.open("${temp.path()}/nope")?; "" } catch { Trouble.Gone { .. } => "gone", _ => ? }
@@ -304,7 +304,7 @@ priv fn sh(script: str, path: str) -> str needs { std.sys.Process } fails { std.
 }
 
 test "a save keeps the file's tags, permissions and creation date" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let temp = filled([("a.md", "old")])?
         defer temp.close_quiet()
         let file = temp.join("a.md")?
@@ -345,5 +345,91 @@ test "a cached note that can no longer be read is named when a rename needs it" 
         v.read_texts_fast(mut ix, ix.plan(m).stuck)
         let moved = v.move_linked(ix, m, true)?
         assert moved.failed == ["Far.md"] && moved.changed.is_empty()
+    }
+}
+
+test "a parallel rename in one folder keeps order, preserves metadata, and isolates failures" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("Hub.md", "self [Hub](Hub.md)"),
+            (".real.md", "[[Hub]]"),
+        ]
+        // 48 notes all in the same folder so every worker writes beside the others at once.
+        for i in 0..48 {
+            let tag = if i < 10 { "0$i" } else { "$i" }
+            files.push(("many/n$tag.md", "see [[Hub]] #$tag\r\n"))
+        }
+        let temp = filled(files)?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.symlink("$root/.real.md", "$root/many/n48.md")?
+        let tagged = temp.join("many/n00.md")?
+        let _ = sh("xattr -w com.apple.metadata:_kMDItemUserTags blue \"$1\" && chmod 640 \"$1\" && touch -t 202001020304 \"$1\"", tagged)?
+        let about = "xattr -p com.apple.metadata:_kMDItemUserTags \"$1\"; stat -f '%Lp %B' \"$1\""
+        let meta_before = sh(about, tagged)?
+        assert std.text.starts_with(meta_before, "blue\n640 ")
+
+        let v = Vault.open(root)?
+        let l = v.load([])
+        let ix = hematite.index.Index.new(l.notes, l.files)
+
+        // Mutate, lock, and delete notes spread across all workers' slices.
+        let locked_ids: Vec<u64> = [3, 19, 37]
+        let changed_ids: Vec<u64> = [7, 24, 41]
+        let gone_ids: Vec<u64> = [11, 31]
+        for id in locked_ids {
+            let tag = if id < 10 { "0$id" } else { "$id" }
+            let _ = sh("chmod 444 \"$1/many/n$tag.md\"", root)?
+        }
+        // Include a same-length, same-mtime edit alongside normal external edits.
+        let _ = sh("printf 'see [[Hvb]] #07\\r\\n' > \"$1/many/n07.md\" && touch -r \"$1/many/n06.md\" \"$1/many/n07.md\"", root)?
+        std.sys.Fs.write_atomic("$root/many/n24.md", "edited outside [[Hub]]")?
+        std.sys.Fs.write_atomic("$root/many/n41.md", "also outside [[Hub]]")?
+        for id in gone_ids {
+            let tag = if id < 10 { "0$id" } else { "$id" }
+            std.sys.Fs.remove("$root/many/n$tag.md")?
+        }
+
+        let m = hematite.index.Move.Note { from: note("Hub.md")?, to: note("Home.md")? }
+        let want_changed: Vec<str> = ["Home.md"]
+        let want_failed: Vec<str> = []
+        for i in 0..48 {
+            let tag = if i < 10 { "0$i" } else { "$i" }
+            let path = "many/n$tag.md"
+            if locked_ids.contains(i) || changed_ids.contains(i) || gone_ids.contains(i) { want_failed.push(path) }
+            else { want_changed.push(path) }
+        }
+        want_failed.push("many/n48.md")
+
+        let dry = v.move_linked_fast(ix, m, true)?
+        assert dry == Moved { changed: want_changed.clone(), failed: want_failed.clone() }
+        assert std.sys.Fs.read_text(tagged)? == "see [[Hub]] #00\r\n"
+        assert std.sys.Fs.exists("$root/Hub.md")? && !std.sys.Fs.exists("$root/Home.md")?
+
+        let real = v.move_linked_fast(ix, m, false)?
+        assert real == Moved { changed: want_changed, failed: want_failed }
+        assert std.sys.Fs.read_text("$root/Home.md")? == "self [Hub](Home.md)"
+        for i in 0..48 {
+            let tag = if i < 10 { "0$i" } else { "$i" }
+            let path = "$root/many/n$tag.md"
+            if gone_ids.contains(i) {
+                assert !std.sys.Fs.exists(path)?
+            } else if locked_ids.contains(i) {
+                assert std.sys.Fs.read_text(path)? == "see [[Hub]] #$tag\r\n"
+            } else if i == 7 {
+                assert std.sys.Fs.read_text(path)? == "see [[Hvb]] #07\r\n"
+            } else if i == 24 {
+                assert std.sys.Fs.read_text(path)? == "edited outside [[Hub]]"
+            } else if i == 41 {
+                assert std.sys.Fs.read_text(path)? == "also outside [[Hub]]"
+            } else {
+                assert std.sys.Fs.read_text(path)? == "see [[Home]] #$tag\r\n"
+            }
+        }
+        assert std.sys.Fs.read_text("$root/.real.md")? == "[[Hub]]"
+        assert sh(about, tagged)? == meta_before
+        // No hidden temp copies left behind in either the folder or the vault root.
+        for entry in std.sys.Fs.list("$root/many")? { assert !std.text.starts_with(entry.name, ".hematite-save") }
+        for entry in std.sys.Fs.list(root)? { assert !std.text.starts_with(entry.name, ".hematite-save") }
     }
 }

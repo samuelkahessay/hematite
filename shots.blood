@@ -77,14 +77,14 @@ priv struct Studio {
 }
 
 /// Sends `msg`, lets the window settle, and keeps going until the graph rests.
-priv fn Studio.send(mut st: Studio, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+priv fn Studio.send(mut st: Studio, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
     hematite.window.send(mut st.r, mut st.s, msg)
     let _ = st.s.near.graph.settle()
     let _ = st.s.whole.graph.settle()
     st.turn(3)
 }
 
-priv fn Studio.turn(mut st: Studio, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+priv fn Studio.turn(mut st: Studio, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
     st.r.invalidate(ui.app.MAIN)
     for _ in 0..turns { let _ = hematite.window.turn(mut st.r, mut st.s) }
 }
@@ -116,7 +116,7 @@ priv fn preset_slug(p: hematite.theme.Preset) -> str {
 
 priv fn open(path: str) -> hematite.app.Msg fails { hematite.path.PathRefused } { .Follow { goes: .Note { path: hematite.path.NotePath.parse(path)?, heading: "" } } }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, hematite.path.PathRefused } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, hematite.path.PathRefused } {
     let out = std.sys.Env.arg(0) ?? "."
     std.sys.Fs.make_dir_all(out)?
     let temp = std.r#test.TempDir.with_prefix("hematite-shots")?

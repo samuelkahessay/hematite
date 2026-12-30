@@ -218,7 +218,7 @@ priv fn State.fresh(s: State, vault: hematite.vault.Vault) -> State {
     State { vault: .Some(vault.clone()), notice: s.notice.clone(), rev: s.rev, choice: s.choice.clone(), theme: s.theme.clone(), system_dark: s.system_dark, ..State.new() }
 }
 
-pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
+pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs, std.os.Libc } {
     if !s.leave() { return }
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
     s = s.fresh(vault)
@@ -471,7 +471,7 @@ priv fn State.read_page(mut s: State) {
 }
 
 /// Writes the open note if it has edits and its file has not changed.
-priv fn State.save(mut s: State) needs { std.sys.Fs } {
+priv fn State.save(mut s: State) needs { std.sys.Fs, std.os.Libc } {
     if s.sync() != .Unsaved { return }
     let .Some(vault) = s.vault.clone() else { return }
     let .Some(doc) = std.mem.take(mut s.doc) else { return }
@@ -498,7 +498,7 @@ priv fn State.save(mut s: State) needs { std.sys.Fs } {
 
 /// Makes sure no edit is lost when the open note goes away. Edits that can't go into the
 /// note's own file go into a new file beside it. Returns false when they could not be written.
-priv fn State.leave(mut s: State) -> bool needs { std.sys.Fs } {
+priv fn State.leave(mut s: State) -> bool needs { std.sys.Fs, std.os.Libc } {
     s.save()
     if !s.has_edits() { return true }
     // A plain save that failed has already said why.
@@ -536,7 +536,7 @@ priv fn write_beside(vault: hematite.vault.Vault, path: hematite.path.NotePath, 
 }
 
 /// Opens a note the index knows.
-priv fn State.go(mut s: State, path: hematite.path.NotePath, heading: str) needs { std.sys.Fs } {
+priv fn State.go(mut s: State, path: hematite.path.NotePath, heading: str) needs { std.sys.Fs, std.os.Libc } {
     s.screen = .Note
     s.heading = heading.clone()
     if s.doc is .Some(doc) && doc.path == path { return s.read_page() }
@@ -555,7 +555,7 @@ priv fn State.expand_to(mut s: State, folder: hematite.path.FolderPath) {
 }
 
 /// Creates a note and opens it for writing.
-priv fn State.create(mut s: State, path: hematite.path.NotePath) needs { std.sys.Fs } fails { hematite.vault.Trouble } {
+priv fn State.create(mut s: State, path: hematite.path.NotePath) needs { std.sys.Fs, std.os.Libc } fails { hematite.vault.Trouble } {
     let .Some(vault) = s.vault.clone() else { return }
     vault.create_note(path, "")?
     s.load()
@@ -563,7 +563,7 @@ priv fn State.create(mut s: State, path: hematite.path.NotePath) needs { std.sys
     s.go(path, "")
 }
 
-priv fn State.follow(mut s: State, goes: hematite.page.Goes, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+priv fn State.follow(mut s: State, goes: hematite.page.Goes, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     match goes {
         .Nowhere => {}
         .Note { path, heading } => s.go(path, heading),
@@ -580,7 +580,7 @@ priv fn State.follow(mut s: State, goes: hematite.page.Goes, mut cmds: ui.Cmds<M
 }
 
 /// Renames or moves an item and rewrites the links that led to it.
-priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs } fails { Refused } {
+priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
@@ -601,7 +601,7 @@ priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs 
 }
 
 /// Does what the prompt asked with the name typed or the folder picked.
-priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { Refused } {
+priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     let name = std.text.trim(prompt.name).clone()
     match prompt.ask {
@@ -645,13 +645,13 @@ priv fn placed(item: hematite.path.Item, folder: hematite.path.FolderPath, name:
 pub fn editor_id() -> ui.Id { ui.key("root").child("body").child("middle").child("editor") }
 pub fn prompt_id() -> ui.Id { ui.key("root").child("prompt").child("frame").child("card").child("name") }
 
-pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     let before = s.notice.clone()
     s.receive(msg, mut cmds)
     if s.notice is .Some(n) && n.tone is .Info && s.notice != before { cmds.after(std.time.seconds(6), .Expire { text: n.text.clone() }) }
 }
 
-priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     // Nothing is known yet of the notes further down, so an answer now could be wrong.
     if s.loading && !(msg is .Arrived || msg is .Dismiss || msg is .Expire { .. } || msg is .Quit) { return }
     match msg {
