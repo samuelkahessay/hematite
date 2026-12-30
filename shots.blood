@@ -77,14 +77,14 @@ priv struct Studio {
 }
 
 /// Sends `msg`, lets the window settle, and keeps going until the graph rests.
-priv fn Studio.send(mut st: Studio, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
+priv fn Studio.send(mut st: Studio, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
     hematite.window.send(mut st.r, mut st.s, msg)
     let _ = st.s.near.graph.settle()
     let _ = st.s.whole.graph.settle()
     st.turn(3)
 }
 
-priv fn Studio.turn(mut st: Studio, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
+priv fn Studio.turn(mut st: Studio, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
     st.r.invalidate(ui.app.MAIN)
     for _ in 0..turns { let _ = hematite.window.turn(mut st.r, mut st.s) }
 }
@@ -124,7 +124,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fail
     let vault = temp.join("Allotment")?
     std.sys.Fs.create_dir(vault)?
     fill(vault)?
-    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+    provide { ui.WindowHost, ui.desktop.Host.Memory, std.tasks.PoolTasks } {
         let st = Studio { r: ui.app.Runner.open_headless(.Retina2x), s: hematite.app.State.new(), out }
         defer st.r.close()
         hematite.window.fonts(mut st.r)

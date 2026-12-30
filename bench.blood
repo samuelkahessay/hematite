@@ -14,7 +14,7 @@ pub fn sample(n: u64) -> hematite.index.Index fails { hematite.path.PathRefused 
 }
 
 /// Draws the graph of `n` notes while it settles, off screen but with the real renderer.
-priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, ui.WindowHost, ui.desktop.Host } fails { hematite.path.PathRefused, std.sys.IoError } {
+priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } fails { hematite.path.PathRefused, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("hematite-bench")?
     defer temp.close_quiet()
     let root = temp.path()
@@ -53,5 +53,5 @@ pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std
         let took = std.sys.Clock.now() - start
         std.sys.Stdio.write_out("$n notes, ${g.nodes.len()} nodes, ${g.edges.len()} edges: $ran steps, ${took / ran / 1000} us per step\n")?
     }
-    provide { ui.WindowHost, ui.desktop.Host.Memory } { frames(600)? }
+    provide { ui.WindowHost, ui.desktop.Host.Memory, std.tasks.PoolTasks } { frames(600)? }
 }

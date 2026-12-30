@@ -502,76 +502,31 @@ pub struct Moved {
     pub failed: Vec<str>
 }
 
-/// How many threads rewrite notes at once. On APFS, 3 threads saturate `F_BARRIERFSYNC` without
-/// fighting over the volume's transaction journal.
+/// How many threads rewrite notes at once. More only wait for each other at the disk.
 priv const WRITERS: u64 = 3
 
-/// How many edits a thread claims at a time so one slow thread cannot hold up the rest.
-priv const EDITS_EACH: u64 = 24
-
+/// Rewrites one linking note, or for a dry run says whether that would work.
 priv fn Vault.apply_edit(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, edit: hematite.index.Edit, dry: bool, tag: u64) -> bool needs { std.sys.Fs, std.os.Libc } {
     let old = ix.notes[edit.note].path
-    let new = m.apply_note(old)
     let base = ix.notes[edit.note].text() ?? ""
-    try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save_as(new, base, edit.text, tag)? is .Done { .. } } } catch { why => {
+    try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save_as(m.apply_note(old), base, edit.text, tag)? is .Done { .. } } } catch { why => {
         let _ = why
         false
     } }
 }
 
-priv fn collect_moved(ix: hematite.index.Index, m: hematite.index.Move, plan: hematite.index.Plan, done: Vec<bool>) -> Moved {
+/// Renames or moves an item and rewrites the links to it that `ix` holds. A note that no longer
+/// has the text `ix` read is left alone. A dry run gives the same answer and writes nothing.
+pub fn Vault.move_linked(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Trouble } {
+    let plan = ix.plan(m)
+    if dry { v.check_move(m)? } else { v.move_item(m)? }
+    let done = std.tasks.for_n_bounded(plan.edits.len(), WRITERS) { i => v.apply_edit(ix, m, plan.edits[i], dry, i) }
     let out = Moved { changed: [], failed: [m.apply_note(ix.notes[id].path).text().to_owned() for id in plan.stuck] }
-    for i in 0..plan.edits.len() {
+    for i in 0..done.len() {
         let path = m.apply_note(ix.notes[plan.edits[i].note].path).text().to_owned()
         if done[i] { out.changed.push(path) } else if !out.failed.contains(path) { out.failed.push(path) }
     }
     out
-}
-
-/// Renames or moves an item and rewrites the links to it that `ix` holds. A note that no longer
-/// has the text `ix` read is left alone. A dry run gives the same answer and writes nothing.
-pub fn Vault.move_linked(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
-    let plan = ix.plan(m)
-    if dry { v.check_move(m)? } else { v.move_item(m)? }
-    let done = [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in 0..plan.edits.len()]
-    collect_moved(ix, m, plan, done)
-}
-
-/// `move_linked` on several threads, preserving the exact order of `changed` and `failed`.
-pub fn Vault.move_linked_fast(v: Vault, ix: hematite.index.Index, m: hematite.index.Move, dry: bool) -> Moved needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Trouble } {
-    let plan = ix.plan(m)
-    if dry { v.check_move(m)? } else { v.move_item(m)? }
-    let n = plan.edits.len()
-    if n < WRITERS * 2 {
-        let done = [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in 0..n]
-        return collect_moved(ix, m, plan, done)
-    }
-    // Small chunks let the pool rebalance when a thread wakes late or stalls; stepping across
-    // `WRITERS` bands keeps active threads in different folders when there are several.
-    let chunks = std.num.max(WRITERS, (n + EDITS_EACH - 1) / EDITS_EACH)
-    let per_band = (chunks + WRITERS - 1) / WRITERS
-    let order: Vec<u64> = Vec.with_capacity(chunks)
-    for row in 0..per_band {
-        for band in 0..WRITERS {
-            let chunk = band * per_band + row
-            if chunk < chunks { order.push(chunk) }
-        }
-    }
-    let parts = std.tasks.for_n_bounded(chunks, WRITERS) { k =>
-        let chunk = order[k]
-        let start = chunk * n / chunks
-        let end = (chunk + 1) * n / chunks
-        [v.apply_edit(ix, m, plan.edits[i], dry, i) for i in start..end]
-    }
-    let by_chunk: Vec<Vec<bool>> = [[] for _ in 0..chunks]
-    let k: u64 = 0
-    for part in move parts {
-        by_chunk[order[k]] = part
-        k += 1
-    }
-    let done: Vec<bool> = Vec.with_capacity(n)
-    for part in move by_chunk { for ok in part { done.push(ok) } }
-    collect_moved(ix, m, plan, done)
 }
 
 /// Renames or moves a note or folder, never over an existing one. Changing only the case of a

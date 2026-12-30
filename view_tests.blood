@@ -8,7 +8,7 @@ priv struct Stage {
     sh: ui.Window
 }
 
-priv fn on(mut s: hematite.app.State, move msg: hematite.app.Msg, move cmds: ui.Cmds<hematite.app.Msg>) -> ui.Cmds<hematite.app.Msg> needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+priv fn on(mut s: hematite.app.State, move msg: hematite.app.Msg, move cmds: ui.Cmds<hematite.app.Msg>) -> ui.Cmds<hematite.app.Msg> needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     hematite.app.update(mut s, msg, mut cmds)
     cmds
 }
@@ -31,18 +31,18 @@ priv fn stage(files: Vec<(str, str)>) -> Stage needs { std.sys.Fs, std.sys.Env, 
 
 priv fn Stage.draw(mut st: Stage) { let _ = st.w.step_with(st.s, mut st.sh, ui.OutlineText {}, draw) }
 
-priv fn Stage.input(mut st: Stage, move ev: ui.Input) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+priv fn Stage.input(mut st: Stage, move ev: ui.Input) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     st.w.input_with(mut st.s, ev, draw, on)
     st.draw()
 }
 
-priv fn Stage.key(mut st: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } { st.input(.Key { key, mods }) }
-priv fn Stage.cmd(mut st: Stage, ch: u32) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } { st.key(.Char { ch }, ui.Mods { cmd: true }) }
-priv fn Stage.typed(mut st: Stage, text: str) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } { st.input(.Commit { text: text.clone() }) }
+priv fn Stage.key(mut st: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } { st.input(.Key { key, mods }) }
+priv fn Stage.cmd(mut st: Stage, ch: u32) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } { st.key(.Char { ch }, ui.Mods { cmd: true }) }
+priv fn Stage.typed(mut st: Stage, text: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } { st.input(.Commit { text: text.clone() }) }
 /// Lets `ms` go by, so timers that are due fire.
-priv fn Stage.wait(mut st: Stage, ms: u64) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } { st.input(.Tick { now_ns: st.w.now_ns + ms * 1_000_000 }) }
+priv fn Stage.wait(mut st: Stage, ms: u64) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } { st.input(.Tick { now_ns: st.w.now_ns + ms * 1_000_000 }) }
 /// Tells the app that files changed, as the watcher does.
-priv fn Stage.changed(mut st: Stage) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+priv fn Stage.changed(mut st: Stage) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     let cmds: ui.Cmds<hematite.app.Msg> = ui.Cmds.new()
     hematite.app.update(mut st.s, .DiskChanged, mut cmds)
     st.w.invalidate()
@@ -77,18 +77,18 @@ priv fn Stage.find(st: Stage, name: str) -> ui.Rect fails { Unseen } {
 
 priv fn Stage.shows(st: Stage, text: str) -> bool { std.text.contains(std.text.from_utf8_lossy(st.w.slab.v.decl.bytes[0..st.w.slab.v.decl.bytes.len()]), text) }
 
-priv fn Stage.click(mut st: Stage, name: str) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } fails { Unseen } {
+priv fn Stage.click(mut st: Stage, name: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } fails { Unseen } {
     let r = st.find(name)?
     st.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
-priv fn Stage.click_at(mut st: Stage, x: f32, y: f32) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+priv fn Stage.click_at(mut st: Stage, x: f32, y: f32) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     st.input(.Move { x, y })
     st.input(.Down { x, y })
     st.input(.Up { x, y })
 }
 
-priv fn Stage.right_click(mut st: Stage, name: str) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } fails { Unseen } {
+priv fn Stage.right_click(mut st: Stage, name: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } fails { Unseen } {
     let r = st.find(name)?
     let (a, b) = (((r.x + 20.0) * 16.0).to_i32(), ((r.y + 10.0) * 16.0).to_i32())
     for (kind, mods) in [(ui.engine.EV_MOVE, 0u32), (ui.engine.EV_DOWN, 1u32 << ui.engine.BUTTON_SHIFT), (ui.engine.EV_UP, 1u32 << ui.engine.BUTTON_SHIFT)] {
@@ -100,7 +100,7 @@ priv fn Stage.right_click(mut st: Stage, name: str) needs { std.sys.Fs, std.os.L
 priv fn Stage.open_note(st: Stage) -> str { if st.s.doc is .Some(doc) { doc.path.text().to_owned() } else { "" } }
 
 test "clicking the tree and links moves between notes" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "# Soil\n\nFeed it with [[Compost]].\n"), ("Beds/Compost.md", "Turned monthly.\n")])?
         defer st.temp.close_quiet()
         assert !st.shows("Turned monthly")
@@ -117,7 +117,7 @@ test "clicking the tree and links moves between notes" {
 }
 
 test "a note many others link to lists the first links until asked for all" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let files = [("Note ${100 + i}.md", "See [[Hub]], line $i.
 ") for i in 0..320]
         files.push(("Hub.md", "Busy.
@@ -136,7 +136,7 @@ test "a note many others link to lists the first links until asked for all" {
 }
 
 test "a link to a heading scrolls to it" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let long = std.text.join(["Paragraph $i.\n" for i in 0..60], "\n")
         let st = stage([("a.md", "[[b#Part two]]"), ("b.md", "# Part one\n\n$long\n## Part two\n\n$long")])?
         defer st.temp.close_quiet()
@@ -164,7 +164,7 @@ test "nothing sits under the window's own buttons" {
 }
 
 test "with no vault, the window offers to open a folder" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "Clay.")])?
         defer st.temp.close_quiet()
         st.s = hematite.app.State.new()
@@ -181,7 +181,7 @@ test "with no vault, the window offers to open a folder" {
 }
 
 test "a missing link creates its note, ready for writing, and typing reaches the file" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Plans/Year.md", "See [[Spring]].")])?
         defer st.temp.close_quiet()
         st.click("Folder Plans")?
@@ -201,7 +201,7 @@ test "a missing link creates its note, ready for writing, and typing reaches the
 }
 
 test "the editor follows the keyboard and the pointer" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("a.md", "one two\nthree\n")])?
         defer st.temp.close_quiet()
         st.click("a")?
@@ -235,7 +235,7 @@ test "the editor follows the keyboard and the pointer" {
 }
 
 test "the keyboard makes notes, and refuses a name that is taken" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "Clay.")])?
         defer st.temp.close_quiet()
         st.cmd('n')
@@ -256,7 +256,7 @@ test "the keyboard makes notes, and refuses a name that is taken" {
 }
 
 test "the actions menu renames, moves and deletes" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Soil.md", "Clay."), ("Log.md", "[[Soil]]"), ("Beds/North.md", "")])?
         defer st.temp.close_quiet()
         st.click("Soil")?
@@ -282,7 +282,7 @@ test "the actions menu renames, moves and deletes" {
 }
 
 test "a right click in the tree offers what can be done there" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Beds/North.md", "[[Wall]]"), ("Beds/Wall.md", ""), ("Log.md", "[[Beds/Wall]]")])?
         defer st.temp.close_quiet()
         st.right_click("Folder Beds")?
@@ -308,7 +308,7 @@ test "a right click in the tree offers what can be done there" {
 }
 
 test "a conflict keeps both versions until one is picked" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         for (button, want, shown) in [("Keep mine", "mine: old", "mine: old"), ("Use disk", "theirs", "theirs")] {
             let st = stage([("a.md", "old")])?
             defer st.temp.close_quiet()
@@ -332,7 +332,7 @@ test "a conflict keeps both versions until one is picked" {
 }
 
 test "web links open in the browser, and nothing else does" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("a.md", "[site](https://example.com/x) and [file](file:///etc/hosts) and [script](javascript:alert)")])?
         defer st.temp.close_quiet()
         st.click("a")?
@@ -346,7 +346,7 @@ test "web links open in the browser, and nothing else does" {
 }
 
 test "the graph opens the note that is clicked" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("a.md", "[[b]] [[c]]"), ("b.md", ""), ("c.md", ""), ("d.md", "[[c]]")])?
         defer st.temp.close_quiet()
         st.cmd('g')
@@ -362,7 +362,7 @@ test "the graph opens the note that is clicked" {
 }
 
 test "a graph of 600 notes draws every note and every link" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([("Note $i.md", "[[Note ${i / 3}]] [[Note ${i * 7 % 600}]]${if i % 6 == 0 { " [[Lost $i]]" } else { "" }}") for i in 0..600])?
         defer st.temp.close_quiet()
         st.cmd('g')
@@ -403,7 +403,7 @@ test "a graph of 600 notes draws every note and every link" {
 }
 
 test "the theme chooser opens by pointer and key, applies choices, and cancels cleanly" {
-    provide { std.sys.Host, std.os.Libc, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
         let st = stage([
             ("Soil.md", "See [[Compost]]."),
             (".obsidian/themes/Stone/manifest.json", "{\"name\":\"Stone\"}"),

@@ -196,7 +196,7 @@ test "rename and move refuse to overwrite but allow a change of case" {
 }
 
 test "a move rewrites the notes it can, names the rest, and a dry run says the same" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let temp = filled([
             ("Old.md", "[me](Old.md)"), ("in/a.md", "[[Old]] é"), ("changed.md", "[[Old]]"), ("gone.md", "[[Old]]"),
             ("locked.md", "[[Old]]"), ("shut/b.md", "[[Old]]"), (".real.md", "[[Old]]"), ("other.md", "Old"),
@@ -232,7 +232,7 @@ test "a move rewrites the notes it can, names the rest, and a dry run says the s
 }
 
 test "a move that can't happen fails the same way in a dry run" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let outside = filled([])?
         defer outside.close_quiet()
         let temp = filled([("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c"), ("shut/d.md", "d")])?
@@ -401,12 +401,12 @@ test "a parallel rename in one folder keeps order, preserves metadata, and isola
         }
         want_failed.push("many/n48.md")
 
-        let dry = v.move_linked_fast(ix, m, true)?
+        let dry = v.move_linked(ix, m, true)?
         assert dry == Moved { changed: want_changed.clone(), failed: want_failed.clone() }
         assert std.sys.Fs.read_text(tagged)? == "see [[Hub]] #00\r\n"
         assert std.sys.Fs.exists("$root/Hub.md")? && !std.sys.Fs.exists("$root/Home.md")?
 
-        let real = v.move_linked_fast(ix, m, false)?
+        let real = v.move_linked(ix, m, false)?
         assert real == Moved { changed: want_changed, failed: want_failed }
         assert std.sys.Fs.read_text("$root/Home.md")? == "self [Hub](Home.md)"
         for i in 0..48 {

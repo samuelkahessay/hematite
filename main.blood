@@ -146,7 +146,7 @@ priv fn answer(command: Command, cache_dir: Option<str>) -> u8 needs { std.sys.F
             let item = hematite.operand.item(look.ix, look.folders, from)?
             let m = hematite.operand.destination(look.folders, item, to)?
             look.read_texts(look.ix.unread(look.ix.plan(m).stuck))
-            let report = hematite.report.moved(m, look.vault.move_linked_fast(look.ix, m, dry_run)?)
+            let report = hematite.report.moved(m, look.vault.move_linked(look.ix, m, dry_run)?)
             print(std.json.encode(report))?
             if !report.failed.is_empty() {
                 std.sys.Stdio.eprintln("hematite: could not update the links in ${std.text.join(report.failed, ", ")}")

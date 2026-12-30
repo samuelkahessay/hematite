@@ -580,12 +580,12 @@ priv fn State.follow(mut s: State, goes: hematite.page.Goes, mut cmds: ui.Cmds<M
 }
 
 /// Renames or moves an item and rewrites the links that led to it.
-priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
     s.load()
-    vault.read_texts(mut s.index, s.index.plan(m).stuck)
+    vault.read_texts_fast(mut s.index, s.index.plan(m).stuck)
     let moved = try { vault.move_linked(s.index, m, false)? } catch { why => fail Refused { why: why.message() } }
     if std.mem.take(mut s.doc) is .Some(doc) {
         doc.path = m.apply_note(doc.path)
@@ -601,7 +601,7 @@ priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs,
 }
 
 /// Does what the prompt asked with the name typed or the folder picked.
-priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.FolderPath>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Refused } {
     let .Some(vault) = s.vault.clone() else { return }
     let name = std.text.trim(prompt.name).clone()
     match prompt.ask {
@@ -645,13 +645,13 @@ priv fn placed(item: hematite.path.Item, folder: hematite.path.FolderPath, name:
 pub fn editor_id() -> ui.Id { ui.key("root").child("body").child("middle").child("editor") }
 pub fn prompt_id() -> ui.Id { ui.key("root").child("prompt").child("frame").child("card").child("name") }
 
-pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     let before = s.notice.clone()
     s.receive(msg, mut cmds)
     if s.notice is .Some(n) && n.tone is .Info && s.notice != before { cmds.after(std.time.seconds(6), .Expire { text: n.text.clone() }) }
 }
 
-priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, ui.desktop.Host } {
+priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
     // Nothing is known yet of the notes further down, so an answer now could be wrong.
     if s.loading && !(msg is .Arrived || msg is .Dismiss || msg is .Expire { .. } || msg is .Quit) { return }
     match msg {
