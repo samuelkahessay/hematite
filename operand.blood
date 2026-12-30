@@ -1,0 +1,102 @@
+/// Which notes and folders the words on a command line mean. Pure.
+///
+/// A program types these, so a word with two meanings is refused rather than guessed at.
+namespace vein.operand
+
+/// Why a word was not accepted, in words for the user.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// The note at a path or with a name.
+pub fn note(ix: vein.index.Index, typed: str) -> u64 fails { Refused } {
+    let ids = ix.named(typed)
+    check_one([ix.notes[id].path.text().to_owned() for id in ids], typed)?
+    ids[0]
+}
+
+/// The note at a path or with a name, or the folder at a path. A slash at the end means a folder.
+pub fn item(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>, typed: str) -> vein.path.Item fails { Refused } {
+    pick(folders, if std.text.ends_with(typed, "/") { [] } else { notes(ix, ix.named(typed)) }, typed)?
+}
+
+/// The same, but only at that path in the vault: no search by name.
+pub fn item_at(ix: vein.index.Index, folders: Vec<vein.path.FolderPath>, typed: str) -> vein.path.Item fails { Refused } {
+    let rooted = if std.text.starts_with(typed, "/") { typed.clone() } else { "/$typed" }
+    pick(folders, if std.text.ends_with(typed, "/") { [] } else { notes(ix, ix.named(rooted)) }, typed)?
+}
+
+priv fn notes(ix: vein.index.Index, ids: Vec<u64>) -> Vec<vein.path.Item> { [.Note { path: ix.notes[id].path.clone() } for id in ids] }
+
+/// The only one among `found` and the folders at `typed`.
+priv fn pick(folders: Vec<vein.path.FolderPath>, found: Vec<vein.path.Item>, typed: str) -> vein.path.Item fails { Refused } {
+    let all = found.clone()
+    for path in folders_at(folders, trimmed(typed)) { all.push(.Folder { path: path.clone() }) }
+    check_one([if item is .Folder { .. } { "${item.text()}/" } else { item.text() } for item in all], typed)?
+    all[0].clone()
+}
+
+priv fn check_one(found: Vec<str>, typed: str) fails { Refused } {
+    if found.is_empty() { fail Refused { why: "“$typed” is not in the vault." } }
+    if found.len() > 1 { fail Refused { why: "“$typed” can mean ${std.text.join(found, ", ")}. Give one of these paths." } }
+}
+
+/// Where a new note goes. `.md` may be left out, but not when that names a folder.
+pub fn new_note(folders: Vec<vein.path.FolderPath>, typed: str) -> vein.path.NotePath fails { Refused } {
+    if typed.len == 0 { fail Refused { why: vein.path.PathRefused.Empty.message() } }
+    let full = vein.path.is_note_name(typed)
+    if !full && (std.text.ends_with(typed, "/") || !folders_at(folders, typed).is_empty()) {
+        fail Refused { why: "“$typed” is a folder. Write the note's whole path, with .md." }
+    }
+    try {
+        let path = vein.path.NotePath.parse(if full { typed.clone() } else { "$typed.md" })?
+        spelled(folders, path.folder())?.note(path.title().to_owned())?
+    } catch { why => fail Refused { why: why.message() } }
+}
+
+/// The move that takes `item` to `typed`: its new path or, with a slash at the end, the folder to
+/// put it in.
+pub fn destination(folders: Vec<vein.path.FolderPath>, item: vein.path.Item, typed: str) -> vein.index.Move fails { Refused } {
+    let into = std.text.ends_with(typed, "/")
+    match item {
+        .Note { path } => {
+            if !into { return .Note { from: path.clone(), to: new_note(folders, typed)? } }
+            let to = try { folder_of(folders, typed)?.note(path.title().to_owned())? } catch { why => fail Refused { why: why.message() } }
+            .Note { from: path.clone(), to }
+        }
+        .Folder { path } => {
+            if vein.path.is_note_name(typed) { fail Refused { why: "“${path.text()}” is a folder, so it can't become the note “$typed”." } }
+            let to = try {
+                if into { folder_of(folders, typed)?.child(path.name().to_owned())? }
+                else {
+                    let to = vein.path.FolderPath.parse(typed)?
+                    spelled(folders, to.parent())?.child(to.name().to_owned())?
+                }
+            } catch { why => fail Refused { why: why.message() } }
+            .Folder { from: path.clone(), to }
+        }
+    }
+}
+
+priv fn folder_of(folders: Vec<vein.path.FolderPath>, typed: str) -> vein.path.FolderPath fails { vein.path.PathRefused } {
+    spelled(folders, vein.path.FolderPath.parse(typed[0..typed.len - 1].clone())?)?
+}
+
+/// `folder` in the letters the vault has for it. A disk may take `Garden` for `garden`, but links
+/// and reports must name the folder that is there.
+priv fn spelled(folders: Vec<vein.path.FolderPath>, folder: vein.path.FolderPath) -> vein.path.FolderPath fails { vein.path.PathRefused } {
+    if folder.is_root() { return folder.clone() }
+    let there = folders_at(folders, folder.text().to_owned())
+    if there.len() == 1 { return there[0].clone() }
+    spelled(folders, folder.parent())?.child(folder.name().to_owned())?
+}
+
+/// The folder at exactly `typed`, or else those that differ from it only by case.
+priv fn folders_at(folders: Vec<vein.path.FolderPath>, typed: str) -> Vec<vein.path.FolderPath> {
+    let wanted = vein.path.fold(typed)
+    let near = [folder.clone() for folder in folders if !folder.is_root() && vein.path.fold(folder.text()) == wanted]
+    let exact = [folder.clone() for folder in near if folder.text() == typed]
+    if exact.is_empty() { near } else { exact }
+}
+
+/// `typed` without a slash at either end.
+priv fn trimmed(typed: str) -> str { std.text.trim_bytes(typed) { b => b == '/' } }

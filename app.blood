@@ -351,19 +351,7 @@ priv fn State.relocate(mut s: State, m: vein.index.Move) needs { std.sys.Fs } fa
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
     s.load()
-    let plan = s.index.plan(m)
-    try { vault.move_item(m)? } catch { why => fail Refused { why: why.message() } }
-    let failed = [m.apply_note(s.index.notes[id].path).text().to_owned() for id in plan.stuck]
-    let updated: u64 = 0
-    for edit in plan.edits {
-        let path = m.apply_note(s.index.notes[edit.note].path)
-        let base = s.index.notes[edit.note].text ?? ""
-        let done = try { vault.save(path, base, edit.text)? is .Done { .. } } catch { why => {
-            let _ = why
-            false
-        } }
-        if done { updated += 1 } else { failed.push(path.text().to_owned()) }
-    }
+    let moved = try { vault.move_linked(s.index, m, false)? } catch { why => fail Refused { why: why.message() } }
     if std.mem.take(mut s.doc) is .Some(doc) {
         doc.path = m.apply_note(doc.path)
         s.doc = .Some(doc)
@@ -372,7 +360,8 @@ priv fn State.relocate(mut s: State, m: vein.index.Move) needs { std.sys.Fs } fa
     for folder in s.expanded.items() { let _ = open.insert(m.apply(folder)) }
     s.expanded = open
     s.load()
-    if !failed.is_empty() { s.say(.Bad, "vein couldn't update the links in ${std.text.join(failed, ", ")}.") }
+    let updated = moved.changed.len()
+    if !moved.failed.is_empty() { s.say(.Bad, "vein couldn't update the links in ${std.text.join(moved.failed, ", ")}.") }
     else if updated > 0 { s.say(.Info, "Updated links in $updated ${if updated == 1 { "note" } else { "notes" }}.") }
 }
 

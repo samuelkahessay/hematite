@@ -59,6 +59,30 @@ test "a link finds the exact path first, then the nearest file with that name" {
     }
 }
 
+test "a typed name gives every note it can mean, and a path gives one" {
+    let ix = vault([
+        ("Note.md", ""), ("a/Note.md", ""), ("a/Only.md", ""), ("b/v1.2.md", ""), ("b/Café.md", ""),
+        ("c/One.md", ""), ("c/ONE.md", ""), ("d/Read.md.md", ""), ("pic.png", ""),
+    ])?
+    for (typed, want) in [
+        ("Note", "Note.md a/Note.md"),
+        ("note", "Note.md a/Note.md"),
+        ("Note.md", "Note.md"),
+        ("/Note", "Note.md"),
+        ("a/Note", "a/Note.md"),
+        ("A/note.MD", "a/Note.md"),
+        ("Only", "a/Only.md"),
+        ("Only.md", "a/Only.md"),
+        ("v1.2", "b/v1.2.md"),
+        ("cafe\u{301}", "b/Café.md"),
+        ("c/One", "c/One.md"),
+        ("c/one", "c/ONE.md c/One.md"),
+        ("One", "c/ONE.md c/One.md"),
+        ("d/Read.md.md", "d/Read.md.md"),
+        ("/Only", ""), ("Only/", ""), ("cafe", ""), ("../Note", ""), ("pic.png", ""), ("", ""), ("/", ""),
+    ] { assert std.text.join([ix.notes[id].path.text().to_owned() for id in ix.named(typed)], " ") == want }
+}
+
 test "edges are unique, sorted, and leave out self links and other files" {
     let ix = vault([
         ("b.md", "[[a]] [[A|again]] [[b]] [[#H]] [[Ghost]] [[Ghost#x]] ![[pic.png]] [web](https://x.y)"),

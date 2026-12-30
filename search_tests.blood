@@ -1,0 +1,38 @@
+namespace vein.search
+
+/// What `text` finds in `notes`, given as path and text: titles as paths, lines as `path:number:line`.
+priv fn found(notes: Vec<(str, str)>, text: str) -> (Vec<str>, Vec<str>) fails { vein.path.PathRefused } {
+    let list: Vec<vein.index.Note> = []
+    for note in notes { list.push(vein.index.Note.new(vein.path.NotePath.parse(note.0)?, .Some(note.1.clone()))) }
+    let ix = vein.index.Index.new(list, [])
+    let out = find(ix, text)
+    let titles = [ix.notes[id].path.text().to_owned() for id in out.titles]
+    (titles, ["${ix.notes[line.note].path.text()}:${line.number}:${line.text}" for line in out.lines])
+}
+
+test "search gives each matching line once, as written, in note order" {
+    let notes: Vec<(str, str)> = [("b.md", "Soil, soil and SOIL\r\n\r\n  - more soil \r\nsand"), ("a/Soil log.md", "---\ntags: soil\n---\nx"), ("c.md", "")]
+    assert found(notes, "soil")? == (["a/Soil log.md"], ["a/Soil log.md:2:tags: soil", "b.md:1:Soil, soil and SOIL", "b.md:3:  - more soil "])
+    assert found(notes, "SOIL LOG")? == (["a/Soil log.md"], [])
+    // The folder and the extension are not part of the title.
+    assert found(notes, ".md")? == ([], [])
+    assert found(notes, "a/soil")? == ([], [])
+}
+
+test "an accent matches however it is composed, and is not the plain letter" {
+    let notes: Vec<(str, str)> = [("Café.md", "composed É\ndecomposed e\u{301}\nplain e\ntwo marks e\u{323}\u{301}")]
+    let want: Vec<str> = ["Café.md:1:composed É", "Café.md:2:decomposed e\u{301}"]
+    assert found(notes, "é")? == (["Café.md"], want.clone())
+    assert found(notes, "E\u{301}")? == (["Café.md"], want)
+    assert found(notes, "caf")? == (["Café.md"], [])
+    assert found(notes, "cafe")? == ([], [])
+    assert found(notes, "e")?.1 == ["Café.md:1:composed É", "Café.md:2:decomposed e\u{301}", "Café.md:3:plain e"]
+    assert found(notes, "n e")?.1 == ["Café.md:3:plain e"]
+}
+
+test "the text is plain, not a pattern" {
+    let notes: Vec<(str, str)> = [("a.md", "a.c\nabc\n[[x|y]] (z)*\n100% \\d")]
+    for (text, line) in [("a.c", "a.md:1:a.c"), ("[[X|", "a.md:3:[[x|y]] (z)*"), (")*", "a.md:3:[[x|y]] (z)*"), ("% \\D", "a.md:4:100% \\d")] {
+        assert found(notes, text)?.1 == [line.clone()]
+    }
+}

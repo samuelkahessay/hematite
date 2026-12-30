@@ -153,13 +153,31 @@ pub fn Index.id_of(ix: Index, path: vein.path.NotePath) -> Option<u64> {
     if ix.notes[id].path == path { .Some(id) } else { .None }
 }
 
+/// Every note `typed` can mean: the one at that path or, with no slash, those with that name.
+/// `[[typed]]` picks one of the namesakes. `Name.md` means the one at the top of the vault, if
+/// there is one, because that is its whole path.
+pub fn Index.named(ix: Index, typed: str) -> Vec<u64> {
+    let full = unrooted(typed)
+    let short = without_md(full).to_owned()
+    let bare = !std.text.contains(typed, "/")
+    let there = ix.note_names.paths.get_cloned(vein.path.fold(short)) ?? []
+    if there.is_empty() || (bare && short == full) {
+        return if bare { ix.note_names.names.get_cloned(vein.path.fold(short)) ?? [] } else { [] }
+    }
+    let exact = [id for id in there if ix.notes[id].path.text() == full || ix.notes[id].path.link_text() == full]
+    if exact.len() == 1 { exact } else { there }
+}
+
 priv fn without_md(path: str) -> view str {
     if vein.path.is_note_name(path) { path[0..path.len - 3] } else { path[0..path.len] }
 }
 
+/// `typed` without the slash that may stand for the vault root.
+priv fn unrooted(typed: str) -> str { typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len].clone() }
+
 /// A wiki target is a vault path or, with no slash, a file name.
 priv fn find_wiki(notes: Names, files: Names, folder: vein.path.FolderPath, typed: str) -> Target {
-    let full = typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len].clone()
+    let full = unrooted(typed)
     let bare = !std.text.contains(typed, "/")
     let short = without_md(full).to_owned()
     if notes.at(short) is .Some(id) { return .Note(id) }
@@ -187,8 +205,7 @@ priv fn find_relative(notes: Names, files: Names, folder: vein.path.FolderPath, 
 /// `.None` when the link names a place outside the vault or a name no note can have.
 pub fn missing_path(from: vein.path.NotePath, link: vein.links.Link) -> Option<vein.path.NotePath> {
     let path = if link.style is .Wiki {
-        let start = if std.text.starts_with(link.target, "/") { 1 } else { 0 }
-        "${without_md(link.target[start..link.target.len].clone())}.md"
+        "${without_md(unrooted(link.target))}.md"
     } else {
         let .Some(path) = vein.path.resolve(from.folder(), link.target) else { return .None }
         path

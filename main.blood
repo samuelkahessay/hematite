@@ -1,12 +1,28 @@
-/// Arguments and the window.
+/// Arguments, the commands that need no window, and the window.
 namespace vein
 
-priv const USAGE: str = "usage: vein [FOLDER]         open a vault, or the last one\n       vein graph FOLDER    print its link graph as JSON"
+priv const USAGE: str = r"usage: vein [FOLDER]                              open a vault, or the last one
+       vein notes FOLDER                        list the notes and count their links
+       vein links FOLDER NOTE                   list the links in a note and those that lead to it
+       vein search FOLDER TEXT                  find text in titles and lines
+       vein broken FOLDER                       list the links that lead nowhere
+       vein new FOLDER PATH                     create a note from standard input
+       vein move FOLDER FROM TO [--dry-run]     rename or move a note or folder and rewrite its links
+       vein trash FOLDER PATH                   move a note or folder to .trash
+       vein graph FOLDER                        print the link graph
+Every command prints one JSON value. Write a folder named like a command as ./notes."
 
 /// What the command line asked for.
 @derive(Eq, Show)
 pub enum Command {
     Open { folder: Option<str> }
+    Notes { folder: str }
+    Links { folder: str, note: str }
+    Search { folder: str, text: str }
+    Broken { folder: str }
+    New { folder: str, path: str }
+    Move { folder: str, from: str, to: str, dry_run: bool }
+    Trash { folder: str, path: str }
     Graph { folder: str }
     Help
     Wrong
@@ -14,48 +30,144 @@ pub enum Command {
 
 pub fn parse_args(args: Vec<str>) -> Command {
     if args.is_empty() { return .Open(.None) }
-    if args[0] == "--help" || args[0] == "-h" { return .Help }
-    if args[0] == "graph" { return if args.len() == 2 { .Graph(args[1].clone()) } else { .Wrong } }
-    if args.len() > 1 || std.text.starts_with(args[0], "-") { return .Wrong }
-    .Open(.Some(args[0].clone()))
+    let name = args[0]
+    let rest = args.slice(1, args.len())
+    if is_help(name) { return .Help }
+    let commands: Vec<str> = ["notes", "links", "search", "broken", "new", "move", "trash", "graph"]
+    if !commands.contains(name) {
+        return if rest.is_empty() && !std.text.starts_with(name, "-") { .Open(.Some(name.clone())) } else { .Wrong }
+    }
+    if rest.len() == 1 && is_help(rest[0]) { return .Help }
+    // What to look for may start with a dash, so `search` takes no options.
+    if name == "search" {
+        let fits = rest.len() == 2 && !std.text.starts_with(rest[0], "-") && rest[1].len > 0 && !std.text.contains(rest[1], "\n")
+        return if fits { .Search { folder: rest[0].clone(), text: rest[1].clone() } } else { .Wrong }
+    }
+    let words: Vec<str> = []
+    let dry_run = false
+    let plain = false
+    for word in rest {
+        if plain || !std.text.starts_with(word, "-") { words.push(word.clone()) }
+        else if word == "--" { plain = true }
+        else if word == "--dry-run" && name == "move" { dry_run = true }
+        else { return .Wrong }
+    }
+    match (name, words.len()) {
+        ("notes", 1) => .Notes(words[0].clone()),
+        ("links", 2) => .Links { folder: words[0].clone(), note: words[1].clone() },
+        ("broken", 1) => .Broken(words[0].clone()),
+        ("new", 2) => .New { folder: words[0].clone(), path: words[1].clone() },
+        ("move", 3) => .Move { folder: words[0].clone(), from: words[1].clone(), to: words[2].clone(), dry_run },
+        ("trash", 2) => .Trash { folder: words[0].clone(), path: words[1].clone() },
+        ("graph", 1) => .Graph(words[0].clone()),
+        _ => .Wrong,
+    }
 }
 
-@derive(std.Json)
-priv struct GraphReport {
-    notes: u64
-    edges: Vec<Vec<str>>
+priv fn is_help(word: str) -> bool { word == "--help" || word == "-h" }
+
+/// A vault read once, for one command.
+priv struct Look {
+    vault: vein.vault.Vault
+    ix: vein.index.Index
+    folders: Vec<vein.path.FolderPath>
 }
 
-priv fn print_graph(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { vein.vault.Trouble, std.sys.IoError } {
-    let listing = vein.vault.Vault.open(folder)?.load([])
+priv fn read(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { vein.vault.Trouble } {
+    let vault = vein.vault.Vault.open(folder)?
+    let listing = vault.load([])
+    listing.unread.sort()
     for path in listing.unread { std.sys.Stdio.eprintln("vein: could not read “$path”") }
-    let ix = vein.index.Index.new(listing.notes, listing.files)
-    let report = GraphReport { notes: ix.notes.len(), edges: [[edge.0.clone(), edge.1.clone()] for edge in ix.edges()] }
-    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    listing.folders.sort_by { a, b => a.text().cmp(b.text()) }
+    Look { vault, ix: vein.index.Index.new(listing.notes, listing.files), folders: listing.folders }
+}
+
+/// `read`, also naming the notes that are there but have no text to look at.
+priv fn read_notes(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { vein.vault.Trouble } {
+    let look = read(folder)?
+    for note in look.ix.notes {
+        if note.text is .None { std.sys.Stdio.eprintln("vein: “${note.path.text()}” is not UTF-8, so its text and links are left out") }
+    }
+    look
+}
+
+priv fn print(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$json\n")? }
+
+priv fn typed_text() -> str needs { std.sys.Stdio } fails { vein.operand.Refused } {
+    let bytes = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } catch { std.sys.IoError { .. } => fail vein.operand.Refused { why: "Standard input could not be read." } }
+    try { bytes.to_str()? } catch { std.Malformed { .. } => fail vein.operand.Refused { why: "Standard input is not UTF-8." } }
+}
+
+priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, vein.operand.Refused, vein.vault.Trouble } {
+    match command {
+        .Help => std.sys.Stdio.write_out("$USAGE\n")?,
+        .Wrong | .Open { .. } => {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        .Graph { folder } => print(std.json.encode(vein.report.graph(read(folder)?.ix)))?,
+        .Notes { folder } => print(std.json.encode(vein.report.notes(read_notes(folder)?.ix)))?,
+        .Links { folder, note } => {
+            let look = read_notes(folder)?
+            let id = vein.operand.note(look.ix, note)?
+            print(std.json.encode(vein.report.links(look.ix, id)))?
+        }
+        .Search { folder, text } => print(std.json.encode(vein.report.search(read_notes(folder)?.ix, text)))?,
+        .Broken { folder } => {
+            let look = read_notes(folder)?
+            print(std.json.encode(vein.report.broken(look.ix, look.folders)))?
+        }
+        .New { folder, path } => {
+            let look = read(folder)?
+            let note = vein.operand.new_note(look.folders, path)?
+            look.vault.create_note(note, typed_text()?)?
+            print(std.json.encode(vein.report.New { path: note.text().to_owned() }))?
+        }
+        .Move { folder, from, to, dry_run } => {
+            // Moves take turns, so that one started beside another finds the links it left.
+            let held = vein.vault.Vault.open(folder)?.hold()
+            defer { if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
+            let look = read_notes(folder)?
+            let item = vein.operand.item(look.ix, look.folders, from)?
+            let m = vein.operand.destination(look.folders, item, to)?
+            let report = vein.report.moved(m, look.vault.move_linked(look.ix, m, dry_run)?)
+            print(std.json.encode(report))?
+            if !report.failed.is_empty() {
+                std.sys.Stdio.eprintln("vein: could not update the links in ${std.text.join(report.failed, ", ")}")
+                return 1
+            }
+        }
+        .Trash { folder, path } => {
+            let look = read(folder)?
+            let item = vein.operand.item_at(look.ix, look.folders, path)?
+            let to = look.vault.trash(item)?
+            print(std.json.encode(vein.report.Trash { from: item.text(), to }))?
+        }
+    }
+    0
+}
+
+/// Does what `command` asks and gives the exit code. Opening a window is left to `main`.
+pub fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let why = try { return answer(command)? } catch {
+        std.sys.IoError { .. } => return 1,
+        vein.operand.Refused { why } => why,
+        trouble => trouble.message(),
+    }
+    std.sys.Stdio.eprintln("vein: $why")
+    1
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
-    match parse_args(args) {
-        .Help => try { std.sys.Stdio.write_out("$USAGE\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
-        .Wrong => {
-            std.sys.Stdio.eprintln(USAGE)
-            2
-        }
-        .Graph { folder } => try { print_graph(folder)?; 0 } catch {
-            std.sys.IoError { .. } => 1,
-            why => {
-                std.sys.Stdio.eprintln("vein: ${why.message()}")
-                1
-            }
-        },
-        .Open { folder } => provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-            let memory: Option<str> = if std.sys.home_dir() is .Some(home) { .Some("$home/Library/Application Support/vein") } else { .None }
-            try { vein.window.run(folder, memory)? } catch { why => {
-                std.sys.Stdio.eprintln("vein: ${why.path}: ${why.kind}")
-                1
-            } }
-        }
+    let command = parse_args(args)
+    let .Open { folder } = command else { return run(command) }
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        let memory: Option<str> = if std.sys.home_dir() is .Some(home) { .Some("$home/Library/Application Support/vein") } else { .None }
+        try { vein.window.run(folder, memory)? } catch { why => {
+            std.sys.Stdio.eprintln("vein: ${why.path}: ${why.kind}")
+            1
+        } }
     }
 }

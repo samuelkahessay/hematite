@@ -99,6 +99,37 @@ test "save writes only what changed, and never over someone else's edit" {
     }
 }
 
+test "a write that comes in while a save is under way is kept" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "theirs"), (".next", "mine")])?
+        defer temp.close_quiet()
+        let (path, next) = (temp.join("a.md")?, temp.join(".next")?)
+        assert !swap(next, path, "base")?
+        assert std.sys.Fs.read_text(path)? == "theirs"
+        assert std.sys.Fs.read_text(next)? == "mine"
+        assert swap(next, path, "theirs")?
+        assert std.sys.Fs.read_text(path)? == "mine"
+        std.sys.Fs.remove(path)?
+        assert (try swap(next, path, "mine")) is .Err(_)
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "only one command holds the vault at a time" {
+    provide { std.sys.Host } {
+        let temp = filled([])?
+        defer temp.close_quiet()
+        let v = Vault.open(temp.path())?
+        let other = std.sys.Fs.open(temp.path(), .Read)?
+        defer std.sys.Fs.close_quiet(move other)
+        let .Some(held) = v.hold() else { assert false; return }
+        let free = (try std.sys.Fs.lock(other, .ExclusiveNonBlocking)) is .Ok(_)
+        std.sys.Fs.close_quiet(move held)
+        assert !free
+        std.sys.Fs.lock(other, .ExclusiveNonBlocking)?
+    }
+}
+
 test "create never overwrites, and makes the folders it needs" {
     provide { std.sys.Host } {
         let temp = filled([("a.md", "keep")])?
@@ -164,17 +195,85 @@ test "rename and move refuse to overwrite but allow a change of case" {
     }
 }
 
+test "a move rewrites the notes it can, names the rest, and a dry run says the same" {
+    provide { std.sys.Host } {
+        let temp = filled([
+            ("Old.md", "[me](Old.md)"), ("in/a.md", "[[Old]] é"), ("changed.md", "[[Old]]"), ("gone.md", "[[Old]]"),
+            ("locked.md", "[[Old]]"), ("shut/b.md", "[[Old]]"), (".real.md", "[[Old]]"), ("other.md", "Old"),
+        ])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.symlink("$root/.real.md", "$root/linked.md")?
+        let v = Vault.open(root)?
+        let l = v.load([])
+        let ix = vein.index.Index.new(l.notes, l.files)
+        std.sys.Fs.write_atomic("$root/changed.md", "theirs [[Old]]")?
+        std.sys.Fs.remove("$root/gone.md")?
+        let _ = sh("chmod 444 \"$1/locked.md\" && chmod 555 \"$1/shut\"", root)?
+        defer { let _: Option<str> = try sh("chmod 755 \"$1/shut\"", root) }
+        let m = vein.index.Move.Note { from: note("Old.md")?, to: note("new place/New.md")? }
+        let want = Moved { changed: ["new place/New.md", "in/a.md"], failed: ["changed.md", "gone.md", "linked.md", "locked.md", "shut/b.md"] }
+
+        let dry = v.move_linked(ix, m, true)?
+        dry.changed.sort_by { a, b => b.cmp(a) }
+        assert dry == want
+        assert std.sys.Fs.read_text("$root/in/a.md")? == "[[Old]] é"
+        assert std.sys.Fs.exists("$root/Old.md")? && !std.sys.Fs.exists("$root/new place")?
+
+        let real = v.move_linked(ix, m, false)?
+        real.changed.sort_by { a, b => b.cmp(a) }
+        assert real == want
+        for (path, text) in [
+            ("new place/New.md", "[me](New.md)"), ("in/a.md", "[[New]] é"), ("changed.md", "theirs [[Old]]"),
+            (".real.md", "[[Old]]"), ("locked.md", "[[Old]]"), ("shut/b.md", "[[Old]]"), ("other.md", "Old"),
+        ] { assert std.sys.Fs.read_text("$root/$path")? == text }
+        assert !std.sys.Fs.exists("$root/gone.md")? && !std.sys.Fs.exists("$root/Old.md")?
+    }
+}
+
+test "a move that can't happen fails the same way in a dry run" {
+    provide { std.sys.Host } {
+        let outside = filled([])?
+        defer outside.close_quiet()
+        let temp = filled([("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c"), ("shut/d.md", "d")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.symlink(outside.path(), "$root/link")?
+        let v = Vault.open(root)?
+        let l = v.load([])
+        let ix = vein.index.Index.new(l.notes, l.files)
+        let _ = sh("chmod 555 \"$1/shut\"", root)?
+        defer { let _: Option<str> = try sh("chmod 755 \"$1/shut\"", root) }
+        for (m, why) in [
+            (vein.index.Move.Note { from: note("a.md")?, to: note("b.md")? }, "“b.md” already exists."),
+            (.Note { from: note("a.md")?, to: note("link/a.md")? }, "“link” is a link to somewhere else, so vein won't change it."),
+            (.Note { from: note("a.md")?, to: note("b.md/a.md")? }, "“b.md” is not a folder."),
+            (.Note { from: note("nope.md")?, to: note("x/y.md")? }, "“nope.md” is not there."),
+            (.Note { from: note("shut/d.md")?, to: note("d.md")? }, "“shut/d.md”: permission denied."),
+            (.Note { from: note("a.md")?, to: note("shut/new/a.md")? }, "“a.md”: permission denied."),
+            (.Folder { from: folder("dir")?, to: folder("dir/in")? }, "“dir” can't move into itself."),
+        ] {
+            for dry in [true, false] {
+                let said = try { let _ = v.move_linked(ix, m, dry)?; "" } catch { t => t.message() }
+                assert said == why
+            }
+        }
+        assert note_paths(v.load([])) == ["a.md", "b.md", "dir/c.md", "shut/d.md"]
+        assert !std.sys.Fs.exists("$root/x")?
+    }
+}
+
 test "the trash keeps every deleted item under its own name" {
     provide { std.sys.Host } {
         let temp = filled([("a.md", "1"), ("x/a.md", "2"), ("y/a.md", "3"), ("dir/a.md", "4"), ("z/dir/b.md", "5")])?
         defer temp.close_quiet()
         let root = temp.path()
         let v = Vault.open(root)?
-        v.trash(.Note { path: note("a.md")? })?
-        v.trash(.Note { path: note("x/a.md")? })?
-        v.trash(.Note { path: note("y/a.md")? })?
-        v.trash(.Folder { path: folder("dir")? })?
-        v.trash(.Folder { path: folder("z/dir")? })?
+        assert v.trash(.Note { path: note("a.md")? })? == ".trash/a.md"
+        assert v.trash(.Note { path: note("x/a.md")? })? == ".trash/a 2.md"
+        assert v.trash(.Note { path: note("y/a.md")? })? == ".trash/a 3.md"
+        assert v.trash(.Folder { path: folder("dir")? })? == ".trash/dir"
+        assert v.trash(.Folder { path: folder("z/dir")? })? == ".trash/dir 2"
         for (path, text) in [("a.md", "1"), ("a 2.md", "2"), ("a 3.md", "3"), ("dir/a.md", "4"), ("dir 2/b.md", "5")] {
             assert std.sys.Fs.read_text("$root/.trash/$path")? == text
         }
