@@ -75,6 +75,9 @@ pub struct State {
     pub vault: Option<hematite.vault.Vault> = .None
     /// Where the verified index cache lives (outside the vault), or `.None` to disable caching.
     pub cache_dir: Option<str> = .None
+    /// True while the initial full vault scan is still running in the background. While true,
+    /// links stay neutral and non-clickable and vault mutations are refused.
+    pub loading: bool = false
     /// The vault as it is on disk.
     pub index: hematite.index.Index
     pub folders: Vec<hematite.path.FolderPath> = []
@@ -146,6 +149,7 @@ priv fn State.on_disk(s: State, path: hematite.path.NotePath) -> Option<Option<s
 }
 
 pub fn State.sync(s: State) -> Sync {
+    if s.loading { return .Clean }
     let .Some(doc) = s.doc else { return .Clean }
     let same = doc.editor.text() == doc.base
     match s.on_disk(doc.path) {
@@ -201,15 +205,99 @@ pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematit
     }
 }
 
-/// Installs a pre-loaded vault listing (from cached/background startup) and opens `open_note`.
-pub fn State.install_vault(
-    mut s: State,
+/// A fully prepared vault built off the UI thread so window creation overlaps vault loading.
+pub struct ReadyVault {
+    pub vault: hematite.vault.Vault
+    pub index: hematite.index.Index
+    pub folders: Vec<hematite.path.FolderPath>
+    pub unread: Vec<str>
+    pub expanded: Set<str>
+    pub rows: Vec<hematite.tree.Row>
+    pub doc_path: Option<hematite.path.NotePath>
+    pub doc_text: Option<str>
+    pub whole: hematite.graph.Graph
+    pub near: hematite.graph.Graph
+}
+
+/// Loads and indexes `vault` completely (including preloading `open_note` + its visible backlinks
+/// and settling its local graph) so the result can be swapped into `State` in one step.
+pub fn prepare_vault(
     vault: hematite.vault.Vault,
-    move listing: hematite.vault.Listing,
+    cache_dir: Option<str>,
     open_note: Option<str>,
-) needs { std.sys.Fs } {
-    s = State { vault: .Some(vault.clone()), cache_dir: s.cache_dir.clone(), notice: s.notice.clone(), rev: s.rev, ..State.new() }
-    s.apply_listing(move listing, open_note)
+) -> ReadyVault needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let listing = vault.load_cached([], cache_dir, false)
+    let ix = hematite.index.Index.new(listing.notes, listing.files)
+    let expanded: Set<str> = Set.new()
+    let doc_path: Option<hematite.path.NotePath> = .None
+    let doc_text: Option<str> = .None
+    if open_note is .Some(wanted) {
+        if try { hematite.path.NotePath.parse(wanted)? } is .Ok(path) && ix.id_of(path) is .Some(id) {
+            let need: Vec<u64> = []
+            if !ix.notes[id].text_loaded { need.push(id) }
+            let links = ix.incoming[id]
+            let first = std.num.min(links.len(), BACKLINKS_PRELOAD)
+            for i in 0..first {
+                let from = links[i].note
+                if (i == 0 || from != links[i - 1].note) && !ix.notes[from].text_loaded { need.push(from) }
+            }
+            if !need.is_empty() { vault.ensure_texts_par(mut ix, need) }
+            doc_path = .Some(path.clone())
+            doc_text = ix.notes[id].text.clone()
+            let f = path.folder()
+            while !f.is_root() {
+                let _ = expanded.insert(f.text().to_owned())
+                f = f.parent()
+            }
+        }
+    }
+    let rows = hematite.tree.rows(ix, listing.folders, expanded)
+    let whole = hematite.graph.Graph.whole(ix)
+    let near = if doc_path is .Some(path) { hematite.graph.Graph.around(whole, path, NEAR_MOST) } else { hematite.graph.Graph.empty() }
+    let _ = near.settle()
+    ReadyVault { vault: vault.clone(), index: ix, folders: listing.folders, unread: listing.unread, expanded, rows, doc_path, doc_text, whole, near }
+}
+
+/// Puts `State` into a safe read-only loading preview using only root directory entries and
+/// `open_note`'s file text while the full vault loads in the background.
+pub fn State.begin_loading(mut s: State, vault: hematite.vault.Vault, open_note: Option<str>) needs { std.sys.Fs } {
+    let (folders, top_notes, opened) = vault.quick_peek(open_note)
+    let preview_notes = [hematite.index.Note.indexed(p, true, [], .None) for p in move top_notes]
+    let preview_ix = hematite.index.Index.new(move preview_notes, [])
+    s = State { vault: .Some(vault.clone()), cache_dir: s.cache_dir.clone(), loading: true, notice: s.notice.clone(), rev: s.rev, ..State.new() }
+    s.folders = folders
+    s.rows = hematite.tree.rows(preview_ix, s.folders, s.expanded)
+    if opened is .Some((path, .Some(source))) {
+        s.doc = .Some(Doc { path, editor: hematite.editor.Editor.new(source.clone()), base: source })
+    }
+    s.read_page()
+}
+
+/// Swaps a completed background `ReadyVault` into `State` and enables full interaction.
+pub fn State.finish_loading(mut s: State, move ready: ReadyVault) {
+    let doc: Option<Doc> = if ready.doc_path is .Some(path) {
+        let source = ready.doc_text ?? ""
+        .Some(Doc { path, editor: hematite.editor.Editor.new(source.clone()), base: source })
+    } else { .None }
+    let rev = s.rev
+    s = State {
+        vault: .Some(ready.vault),
+        cache_dir: s.cache_dir.clone(),
+        loading: false,
+        index: ready.index,
+        folders: ready.folders,
+        expanded: ready.expanded,
+        rows: ready.rows,
+        doc,
+        whole: hematite.graph.Pane.empty(),
+        near: hematite.graph.Pane.empty(),
+        notice: s.notice.clone(),
+        rev,
+    }
+    if !ready.unread.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(ready.unread, ", ")}.") }
+    s.whole.show(ready.whole)
+    s.near.show(ready.near)
+    s.read_page()
 }
 
 /// Applies an already-read vault listing to `s`.
@@ -285,7 +373,7 @@ priv fn State.look_near(mut s: State) {
 }
 
 priv fn State.read_page(mut s: State) {
-    s.page = if s.mode is .Read && s.doc is .Some(doc) { hematite.page.parse(doc.editor.text().to_owned(), s.index, doc.path) } else { [] }
+    s.page = if s.mode is .Read && s.doc is .Some(doc) { hematite.page.parse(doc.editor.text().to_owned(), s.index, doc.path, !s.loading) } else { [] }
     s.rev += 1
 }
 
@@ -477,6 +565,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
 }
 
 priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    // While the vault index is still loading, ignore actions that rely on the full vault so
+    // nothing can create a duplicate note or land in a wrong state.
+    if s.loading {
+        match msg {
+            .Arrived => s.heading = "",
+            .Cancel => s.prompt = .None,
+            .Dismiss => s.notice = .None,
+            .Expire { text } => if s.notice is .Some(n) && n.text == text { s.notice = .None },
+            .Quit => cmds.quit(),
+            _ => {}
+        }
+        return
+    }
     match msg {
         .PickFolder => {
             let options = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }

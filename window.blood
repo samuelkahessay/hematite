@@ -92,15 +92,16 @@ pub fn run(folder: Option<str>, memory: Option<str>, cache_dir: Option<str> = .N
     s.cache_dir = cache_dir.clone()
     let target_folder: Option<str> = if folder is .Some(path) { .Some(path.clone()) } else { last.vault.clone() }
     let target_note: Option<str> = if folder is .Some(_) { .None } else { last.note.clone() }
-    if target_folder is .Some(path) {
+    let opening: Option<hematite.vault.Vault> = if target_folder is .Some(path) {
         match try hematite.vault.Vault.open(path) {
-            .Ok(vault) => {
-                let listing = vault.load_cached([], cache_dir, false)
-                s.install_vault(vault, move listing, target_note)
+            .Ok(vault) => .Some(vault),
+            .Err(_) => {
+                if folder is .Some(p) { s.open_vault(p) } else { s.resume(last) }
+                .None
             }
-            .Err(_) => if folder is .Some(p) { s.open_vault(p) } else { s.resume(last) },
         }
-    }
+    } else { .None }
+
     let eyes = watch.Watch.open(watch.Config.new())?
     defer watch.Watch.close(move eyes)
     let watched = ""
@@ -109,15 +110,69 @@ pub fn run(folder: Option<str>, memory: Option<str>, cache_dir: Option<str> = .N
     defer r.close()
     fonts(mut r)
     r.set_idle_wait_ms(LOOK_MS)
-    while turn(mut r, mut s, last.frame) {
-        if place(mut r) is .Some(now) { frame = .Some(now) }
-        let .Some(vault) = s.vault.clone() else { continue }
-        if vault.root() != watched {
-            // Folders of vaults opened earlier stay watched, and their events are ignored.
+
+    if opening is .Some(vault) {
+        // Overlap full vault loading with AppKit/Metal window creation.
+        scope {
+            let load_vault = vault.clone()
+            let load_cache = cache_dir.clone()
+            let load_note = target_note.clone()
+            let ready_ch = std.sync.Channel.new<hematite.app.ReadyVault>(1u64)
+            let loader = fork {
+                let ready = hematite.app.prepare_vault(load_vault, load_cache, load_note)
+                let _ = ready_ch.try_send(move ready)
+            }
+            defer {
+                std.sync.Channel.close(ready_ch)
+                std.tasks.Task.join_ok(move loader)
+                std.sync.Channel.release(move ready_ch)
+            }
+            s.begin_loading(vault.clone(), target_note)
             watched = vault.root().to_owned()
             let _ = eyes.attach(watched)
+            r.sh.clear()
+            shell(s, last.frame, mut r.sh)
+            r.reconcile_windows()
+            if ready_ch.try_recv() is .Ok(ready) {
+                s.finish_loading(move ready)
+            } else {
+                r.set_idle_wait_ms(16)
+            }
+            r.invalidate(ui.app.MAIN)
+            let pending_change = false
+            while turn(mut r, mut s, last.frame) {
+                if place(mut r) is .Some(now) { frame = .Some(now) }
+                if s.loading && ready_ch.try_recv() is .Ok(ready) {
+                    s.finish_loading(move ready)
+                    r.set_idle_wait_ms(LOOK_MS)
+                    r.invalidate(ui.app.MAIN)
+                    if pending_change {
+                        pending_change = false
+                        send(mut r, mut s, .DiskChanged)
+                    }
+                }
+                let .Some(cur_vault) = s.vault.clone() else { continue }
+                if cur_vault.root() != watched {
+                    // Folders of vaults opened earlier stay watched, and their events are ignored.
+                    watched = cur_vault.root().to_owned()
+                    let _ = eyes.attach(watched)
+                }
+                if changed(mut eyes, cur_vault) {
+                    if s.loading { pending_change = true } else { send(mut r, mut s, .DiskChanged) }
+                }
+            }
         }
-        if changed(mut eyes, vault) { send(mut r, mut s, .DiskChanged) }
+    } else {
+        while turn(mut r, mut s, last.frame) {
+            if place(mut r) is .Some(now) { frame = .Some(now) }
+            let .Some(vault) = s.vault.clone() else { continue }
+            if vault.root() != watched {
+                // Folders of vaults opened earlier stay watched, and their events are ignored.
+                watched = vault.root().to_owned()
+                let _ = eyes.attach(watched)
+            }
+            if changed(mut eyes, vault) { send(mut r, mut s, .DiskChanged) }
+        }
     }
     if memory is .Some(at) { s.session(frame).store(at)? }
     0

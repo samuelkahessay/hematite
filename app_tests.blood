@@ -334,3 +334,43 @@ test "opening a note sets nothing in motion" {
         assert b.s.is_moving()
     }
 }
+
+test "while loading, links never look missing and mutations cannot create duplicates" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
+        let b = bench([("Hub.md", "See [[Deep]] and [[Ghost]]."), ("sub/Deep.md", "Back to [[Hub]].")])?
+        defer b.temp.close_quiet()
+        let v = hematite.vault.Vault.open(b.temp.path())?
+        b.s = State.new()
+        b.s.begin_loading(v, .Some("Hub.md"))
+        assert b.s.loading && b.s.sync() == .Clean && b.path() == "Hub.md"
+
+        // No link in the page is marked Missing while the full vault is still loading.
+        for block in b.s.page {
+            if block.content is .Text { runs } {
+                for run in runs { assert !(run.goes is .Missing { .. }) && !(run.goes is .Note { .. }) }
+            }
+        }
+        // Attempts to create a note, follow a missing link, toggle edit/graph, or rename do nothing.
+        b.send(.Follow { goes: .Missing { path: .Some(hematite.path.NotePath.parse("Deep.md")?) } })
+        b.send(.Ask { ask: .NewNote { folder: hematite.path.FolderPath.root() } })
+        b.send(.ToggleMode)
+        b.send(.ToggleGraph)
+        assert !b.has("Deep.md")? && b.s.prompt is .None && b.s.mode == .Read && b.s.screen == .Note
+
+        // Finishing the load resolves Deep as an existing note and Ghost as missing.
+        let ready = prepare_vault(v, .None, .Some("Hub.md"))
+        b.s.finish_loading(move ready)
+        assert !b.s.loading && b.path() == "Hub.md"
+        let saw_note = false
+        let saw_missing = false
+        for block in b.s.page {
+            if block.content is .Text { runs } {
+                for run in runs {
+                    if run.goes is .Note { path, .. } && path.text() == "sub/Deep.md" { saw_note = true }
+                    if run.goes is .Missing { .. } { saw_missing = true }
+                }
+            }
+        }
+        assert saw_note && saw_missing
+    }
+}

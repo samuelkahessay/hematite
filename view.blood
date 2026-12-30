@@ -144,7 +144,8 @@ priv fn middle(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, 
         return
     }
     let .Some(doc) = s.doc else {
-        hint(mut v, if s.index.notes.is_empty() { "This folder has no notes yet. Press ⌘N to write the first one." } else { "Pick a note on the left, or press ⌘N to write a new one." })
+        let msg = if s.loading { "Loading vault…" } else if s.index.notes.is_empty() { "This folder has no notes yet. Press ⌘N to write the first one." } else { "Pick a note on the left, or press ⌘N to write a new one." }
+        hint(mut v, msg)
         return
     }
     match s.sync() {
@@ -239,6 +240,14 @@ priv fn links_panel(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State) {
     let .Some(doc) = s.doc else { return }
     let side = v.style(ui.Style { bg: .Some(hematite.look.SIDE) })
     v.col("links", ui.Box { w: .Fixed { pt: hematite.look.PANEL_W }, h: .Fill, style: side }) { mut v =>
+        if s.loading {
+            v.spacer("gap", .Fill, .Fixed { pt: hematite.look.LOCAL_GRAPH_H })
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(hematite.look.LINE) }) })
+            v.col("loading", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+                styled(mut v, "title", "Loading links…", hematite.look.SOFT, 12.0, ui.FACE_SEMIBOLD)
+            }
+            return
+        }
         graph(mut v, "near", "Notes around this one", .Near, s.near, s.near.graph.find(doc.path), hematite.graph.Size { w: hematite.look.PANEL_W, h: hematite.look.LOCAL_GRAPH_H })
         let shown = std.num.max(s.near.graph.nodes.len(), 1) - 1
         let all = if s.near.graph.find(doc.path) is .Some(node) { s.near.graph.nodes[node].degree } else { 0 }
