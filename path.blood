@@ -113,6 +113,26 @@ pub fn FolderPath.note(f: FolderPath, title: str) -> NotePath fails { PathRefuse
     NotePath.parse(f.child_text("${title}.md"))?
 }
 
+/// Something in the sidebar tree.
+@derive(Eq, Show, Hash)
+pub enum Item {
+    Note { path: NotePath }
+    Folder { path: FolderPath }
+}
+
+pub fn Item.text(i: Item) -> str {
+    match i { .Note { path } => path.text.clone(), .Folder { path } => path.text.clone() }
+}
+
+pub fn Item.parent(i: Item) -> FolderPath {
+    match i { .Note { path } => path.folder(), .Folder { path } => path.parent() }
+}
+
+/// The name a person sees.
+pub fn Item.title(i: Item) -> str {
+    match i { .Note { path } => path.title().to_owned(), .Folder { path } => path.name().to_owned() }
+}
+
 /// True for `f` itself and anything below it.
 pub fn FolderPath.holds(f: FolderPath, path: str) -> bool {
     f.is_root() || path == f.text || (std.text.starts_with(path, f.text) && path.byte(f.text.len) == '/')
@@ -120,13 +140,19 @@ pub fn FolderPath.holds(f: FolderPath, path: str) -> bool {
 
 /// Where `path`, inside `from`, lands when `from` becomes `to`.
 pub fn rebase(path: str, from: FolderPath, to: FolderPath) -> str {
+    if path == from.text { return to.text.clone() }
     let rest = if from.is_root() { path } else { path[from.text.len + 1..path.len] }
     to.child_text(rest)
 }
 
+/// `p` once folder `from` has become `to`.
+pub fn NotePath.rebase(p: NotePath, from: FolderPath, to: FolderPath) -> NotePath {
+    if from.holds(p.text) { NotePath { text: rebase(p.text, from, to) } } else { p.clone() }
+}
+
 /// Resolves a relative link path against the folder of the note that holds it. A leading `/`
-/// means the vault root. Fails when the path climbs out of the vault.
-pub fn resolve(from: FolderPath, relative: str) -> str fails { PathRefused } {
+/// means the vault root. `.None` when the path climbs out of the vault or names nothing.
+pub fn resolve(from: FolderPath, relative: str) -> Option<str> {
     let parts: Vec<str> = []
     let rest = relative.clone()
     if std.text.starts_with(relative, "/") {
@@ -137,14 +163,13 @@ pub fn resolve(from: FolderPath, relative: str) -> str fails { PathRefused } {
     for part in std.text.split_views(rest, "/") {
         if part == "" || part == "." { continue }
         if part == ".." {
-            if parts.is_empty() { fail .Escapes }
+            if parts.is_empty() { return .None }
             parts.truncate(parts.len() - 1)
             continue
         }
         parts.push(part.to_owned())
     }
-    if parts.is_empty() { fail .Empty }
-    std.text.join(parts, "/")
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, "/")) }
 }
 
 /// The shortest relative path from folder `from` to the vault path `to`.

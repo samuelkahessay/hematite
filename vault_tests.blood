@@ -1,0 +1,196 @@
+namespace vein.vault
+
+/// A temp directory holding `files`, given as path and text.
+priv fn filled(files: Vec<(str, str)>) -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("vein")?
+    errdefer temp.close_quiet()
+    for file in files {
+        let path = temp.join(file.0)?
+        std.sys.Fs.make_dir_all(path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }].clone())?
+        std.sys.write_text(path, file.1)?
+    }
+    temp
+}
+
+priv fn note(path: str) -> vein.path.NotePath fails { vein.path.PathRefused } { vein.path.NotePath.parse(path)? }
+priv fn folder(path: str) -> vein.path.FolderPath fails { vein.path.PathRefused } { vein.path.FolderPath.parse(path)? }
+
+priv fn note_paths(l: Listing) -> Vec<str> {
+    let out = [n.path.text().to_owned() for n in l.notes]
+    out.sort()
+    out
+}
+
+test "load finds notes at any depth and skips hidden entries and links to folders" {
+    provide { std.sys.Host } {
+        let temp = filled([
+            ("a.md", "[[b]]"), ("deep/er/b.md", "x"), ("deep/pic.png", "p"), (".hidden.md", "h"), (".trash/old.md", "o"),
+            (".config/n.md", "c"), ("deep/.secret/s.md", "s"),
+        ])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.create_dir("$root/empty")?
+        std.sys.Fs.symlink(root, "$root/deep/loop")?
+        std.sys.Fs.symlink("loop2", "$root/loop2")?
+        std.sys.Fs.symlink("$root/deep/er/b.md", "$root/linked.md")?
+        let v = Vault.open(root)?
+        let l = v.load([])
+        assert note_paths(l) == ["a.md", "deep/er/b.md", "linked.md"]
+        assert l.files == ["deep/pic.png"]
+        let folders = [f.text().to_owned() for f in l.folders]
+        folders.sort()
+        assert folders == ["", "deep", "deep/er", "empty"]
+        assert l.unread.is_empty()
+    }
+}
+
+test "a second load picks up changes and keeps the rest" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "one"), ("b.md", "two"), ("c.md", "three")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let v = Vault.open(root)?
+        let first = v.load([])
+        std.sys.write_text("$root/b.md", "TWO")?
+        std.sys.Fs.remove("$root/c.md")?
+        std.sys.write_text("$root/d.md", "four")?
+        let second = v.load(first.notes)
+        assert note_paths(second) == ["a.md", "b.md", "d.md"]
+        let texts = [(n.text ?? "").clone() for n in second.notes]
+        texts.sort()
+        assert texts == ["TWO", "four", "one"]
+    }
+}
+
+test "a note that is not UTF-8 has no text and is never written" {
+    provide { std.sys.Host } {
+        let temp = filled([])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let bytes: Vec<u8> = [0x66, 0xff, 0xfe, 0x0a]
+        std.sys.Fs.write("$root/raw.md", bytes.clone())?
+        let v = Vault.open(root)?
+        assert v.read(note("raw.md")?)?.text is .None
+        assert v.save(note("raw.md")?, "", "mine")? == .Changed
+        assert std.sys.Fs.read("$root/raw.md")? == bytes
+    }
+}
+
+test "save writes only what changed, and never over someone else's edit" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "one\r\ntwo\n")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let v = Vault.open(root)?
+        let a = note("a.md")?
+        let before = std.sys.Fs.lstat("$root/a.md")?
+        assert v.save(a, "one\r\ntwo\n", "one\r\ntwo\n")? == .Same
+        assert std.sys.Fs.lstat("$root/a.md")? == before
+        assert v.save(a, "one\r\ntwo\n", "one\r\nTWO\n")? is .Done { .. }
+        assert std.sys.Fs.read_text("$root/a.md")? == "one\r\nTWO\n"
+        std.sys.write_text("$root/a.md", "outside")?
+        assert v.save(a, "one\r\nTWO\n", "mine")? == .Changed
+        assert std.sys.Fs.read_text("$root/a.md")? == "outside"
+        std.sys.Fs.remove("$root/a.md")?
+        assert v.save(a, "outside", "mine")? == .Gone
+        assert !std.sys.Fs.exists("$root/a.md")?
+        // Nothing is left behind by the temporary files.
+        assert std.sys.Fs.list(root)?.is_empty()
+    }
+}
+
+test "create never overwrites, and makes the folders it needs" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "keep")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let v = Vault.open(root)?
+        v.create_note(note("x/y/new.md")?, "# hi\n")?
+        assert std.sys.Fs.read_text("$root/x/y/new.md")? == "# hi\n"
+        let a = note("a.md")?
+        let again = try { v.create_note(a, "gone")?; "" } catch { why => why.message() }
+        assert again == "“a.md” already exists."
+        let folder_again = try { v.create_folder(folder("x")?)?; "" } catch { Trouble.Taken { path } => path, _ => ? }
+        assert folder_again == "x"
+        assert std.sys.Fs.read_text("$root/a.md")? == "keep"
+    }
+}
+
+test "nothing is written through a symlink" {
+    provide { std.sys.Host } {
+        let outside = filled([("o.md", "outside")])?
+        defer outside.close_quiet()
+        let temp = filled([("a.md", "a")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.symlink(outside.path(), "$root/link")?
+        std.sys.Fs.symlink(outside.join("o.md")?, "$root/o.md")?
+        let v = Vault.open(root)?
+        let made = try { v.create_note(note("link/new.md")?, "x")?; "" } catch { Trouble.Linked { path } => path, _ => ? }
+        assert made == "link"
+        let moved = try { v.move_item(.Note { from: note("a.md")?, to: note("link/a.md")? })?; "" } catch { Trouble.Linked { path } => path, _ => ? }
+        assert moved == "link"
+        let saved = try { let _ = v.save(note("o.md")?, "outside", "x")?; "" } catch { Trouble.Linked { path } => path, _ => ? }
+        assert saved == "o.md"
+        assert v.read(note("o.md")?)?.text == .Some("outside")
+        assert std.sys.Fs.list(outside.path())?.len() == 1
+        assert std.sys.Fs.read_text(outside.join("o.md")?)? == "outside"
+    }
+}
+
+test "rename and move refuse to overwrite but allow a change of case" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c"), ("other/c.md", "other")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let v = Vault.open(root)?
+        let taken = try { v.move_item(.Note { from: note("a.md")?, to: note("B.md")? })?; "" } catch { Trouble.Taken { path } => path, _ => ? }
+        assert taken == "B.md"
+        v.move_item(.Note { from: note("a.md")?, to: note("A.md")? })?
+        let names = [e.name.clone() for e in std.sys.Fs.list(root)?]
+        names.sort()
+        assert names == ["A.md", "b.md", "dir", "other"]
+        let clash = try { v.move_item(.Folder { from: folder("dir")?, to: folder("other")? })?; "" } catch { Trouble.Taken { path } => path, _ => ? }
+        assert clash == "other"
+        let inside = try { v.move_item(.Folder { from: folder("dir")?, to: folder("dir/sub")? })?; "" } catch { Trouble.Inside { path } => path, _ => ? }
+        assert inside == "dir"
+        v.move_item(.Folder { from: folder("dir")?, to: folder("Dir")? })?
+        v.move_item(.Folder { from: folder("Dir")?, to: folder("new/home")? })?
+        assert std.sys.Fs.read_text("$root/new/home/c.md")? == "c"
+        assert std.sys.Fs.read_text("$root/other/c.md")? == "other"
+    }
+}
+
+test "the trash keeps every deleted item under its own name" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "1"), ("x/a.md", "2"), ("y/a.md", "3"), ("dir/a.md", "4"), ("z/dir/b.md", "5")])?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let v = Vault.open(root)?
+        v.trash(.Note { path: note("a.md")? })?
+        v.trash(.Note { path: note("x/a.md")? })?
+        v.trash(.Note { path: note("y/a.md")? })?
+        v.trash(.Folder { path: folder("dir")? })?
+        v.trash(.Folder { path: folder("z/dir")? })?
+        for (path, text) in [("a.md", "1"), ("a 2.md", "2"), ("a 3.md", "3"), ("dir/a.md", "4"), ("dir 2/b.md", "5")] {
+            assert std.sys.Fs.read_text("$root/.trash/$path")? == text
+        }
+        assert v.load([]).notes.is_empty()
+        let gone = try { v.trash(.Note { path: note("a.md")? })?; "" } catch { Trouble.Gone { path } => path, _ => ? }
+        assert gone == "a.md"
+    }
+}
+
+test "open refuses what is not a folder" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "")])?
+        defer temp.close_quiet()
+        let missing = try { let _ = Vault.open("${temp.path()}/nope")?; "" } catch { Trouble.Gone { .. } => "gone", _ => ? }
+        assert missing == "gone"
+        let file = try { let _ = Vault.open("${temp.path()}/a.md")?; "" } catch { Trouble.NotFolder { .. } => "file", _ => ? }
+        assert file == "file"
+        let v = Vault.open(temp.path())?
+        assert v.inside("${v.root()}/x/y.md") == .Some("x/y.md")
+        assert v.inside("${v.root()}x/y.md") is .None
+    }
+}

@@ -1,0 +1,180 @@
+namespace vein.index
+
+/// An index over `path: text` pairs. Paths that are not notes are other files.
+priv fn vault(files: Vec<(str, str)>) -> Index fails { vein.path.PathRefused } {
+    let notes: Vec<Note> = []
+    let others: Vec<str> = []
+    for file in files {
+        if vein.path.is_note_name(file.0) { notes.push(Note.new(vein.path.NotePath.parse(file.0)?, .Some(file.1.clone()))) }
+        else { others.push(file.0.clone()) }
+    }
+    Index.new(notes, others)
+}
+
+/// Where the first link of `from` leads, as a path, `?name`, or `-`.
+priv fn leads(ix: Index, from: str) -> str fails { vein.path.PathRefused } {
+    let id = ix.id_of(vein.path.NotePath.parse(from)?) ?? 0
+    match ix.targets[id][0] {
+        .Note(to) => ix.notes[to].path.text().to_owned(),
+        .File(to) => ix.files[to].clone(),
+        .Missing => "?${ix.notes[id].links[0].target}",
+        .Nothing => "-",
+    }
+}
+
+test "a link finds the exact path first, then the nearest file with that name" {
+    let others: Vec<(str, str)> = [
+        ("Note.md", ""), ("a/Note.md", ""), ("a/Only.md", ""), ("a/b/Deep.md", ""), ("long name/Twin.md", ""),
+        ("zz/Twin.md", ""), ("yy/Twin.md", ""), ("a/b/c/Twin.md", ""), ("Café.md", ""), ("a/pic.png", ""), ("v1.2.md", ""),
+    ]
+    for (from, link, want) in [
+        ("a/x.md", "[[Note]]", "Note.md"),
+        ("x.md", "[[a/Note]]", "a/Note.md"),
+        ("x.md", "[[A/nOTE]]", "a/Note.md"),
+        ("x.md", "[[Only]]", "a/Only.md"),
+        ("x.md", "[[Only.md]]", "a/Only.md"),
+        ("x.md", "[[b/Deep]]", "?b/Deep"),
+        ("x.md", "[[/a/Note]]", "a/Note.md"),
+        ("x.md", "[[Twin]]", "yy/Twin.md"),
+        ("a/b/c/x.md", "[[Twin]]", "a/b/c/Twin.md"),
+        ("long name/x.md", "[[Twin]]", "long name/Twin.md"),
+        ("x.md", "[[cafe\u{301}]]", "Café.md"),
+        ("x.md", "[[v1.2]]", "v1.2.md"),
+        ("x.md", "[[Ghost]]", "?Ghost"),
+        ("x.md", "[[../Note]]", "?../Note"),
+        ("x.md", "![[pic.png]]", "a/pic.png"),
+        ("x.md", "![[gone.png]]", "?gone.png"),
+        ("a/x.md", "[t](Note.md)", "a/Note.md"),
+        ("a/x.md", "[t](../note.md)", "Note.md"),
+        ("a/b/x.md", "[t](/a/Note.md)", "a/Note.md"),
+        ("x.md", "[t](Only.md)", "?Only.md"),
+        ("x.md", "[t](../Note.md)", "?../Note.md"),
+        ("x.md", "[t](a/pic.png)", "a/pic.png"),
+        ("x.md", "[t](nope.pdf)", "-"),
+        ("x.md", "[[#Here]]", "x.md"),
+    ] {
+        let files = others.clone()
+        files.push((from.clone(), link.clone()))
+        assert leads(vault(files)?, from)? == want
+    }
+}
+
+test "edges are unique, sorted, and leave out self links and other files" {
+    let ix = vault([
+        ("b.md", "[[a]] [[A|again]] [[b]] [[#H]] [[Ghost]] [[Ghost#x]] ![[pic.png]] [web](https://x.y)"),
+        ("a.md", "`[[b]]` [b](b.md) [gone](sub/No%20Such.md)"),
+        ("pic.png", ""),
+    ])?
+    assert ix.edges() == [("a.md", "?sub/No Such.md"), ("a.md", "b.md"), ("b.md", "?Ghost"), ("b.md", "a.md")]
+}
+
+test "backlinks carry the line they sit on" {
+    let ix = vault([("a.md", ""), ("b.md", "# B\n\n> - see [[a]] here\nand [[a]] too\n"), ("c.md", "[[c]]")])?
+    let lines = [context(ix.notes[at.note].text ?? "", ix.notes[at.note].links[at.link].span) for at in ix.incoming[0]]
+    assert lines == ["- see [[a]] here", "and [[a]] too"]
+    assert ix.incoming[2].is_empty()
+}
+
+test "changing one note's text moves its links and nothing else" {
+    let ix = vault([("a.md", "[[b]]"), ("b.md", "[[a]]"), ("c.md", "")])?
+    ix.set_text(0, "now [[c]]", .None)
+    assert ix.incoming[1].is_empty()
+    assert ix.incoming[2] == [LinkAt { note: 0, link: 0 }]
+    assert ix.incoming[0] == [LinkAt { note: 1, link: 0 }]
+}
+
+/// The vault after `m`: `path: text` for every note, one per line.
+priv fn after(ix: Index, m: Move) -> Vec<(str, str)> {
+    let plan = ix.plan(m)
+    let out: Vec<(str, str)> = []
+    for id in 0..ix.notes.len() {
+        let text = (ix.notes[id].text ?? "").clone()
+        for edit in plan.edits { if edit.note == id { text = edit.text.clone() } }
+        out.push((m.apply_note(ix.notes[id].path).text().to_owned(), text))
+    }
+    out
+}
+
+priv fn note_move(from: str, to: str) -> Move fails { vein.path.PathRefused } {
+    .Note { from: vein.path.NotePath.parse(from)?, to: vein.path.NotePath.parse(to)? }
+}
+
+test "a rename rewrites links to the note and keeps how each was written" {
+    for (before, want) in [
+        ("[[Old]]", "[[New]]"),
+        ("[[old|Shown]]", "[[New|Shown]]"),
+        ("[[Old#Part|Shown]] x", "[[New#Part|Shown]] x"),
+        ("![[ Old ]]", "![[ New ]]"),
+        ("[[Old.md]]", "[[New.md]]"),
+        ("[[/Old]]", "[[/New]]"),
+        ("[t](Old.md)", "[t](New.md)"),
+        ("[t](./Old.md#a%20b \"T\")", "[t](./New.md#a%20b \"T\")"),
+        ("[t](<Old.md>)", "[t](<New.md>)"),
+        ("[t][r]\n\n[r]: Old.md\n", "[t][r]\n\n[r]: New.md\n"),
+        ("`[[Old]]` [[Older]] Old\r\n[[Old]]", "`[[Old]]` [[Older]] Old\r\n[[New]]"),
+        ("| [[Old\\|x]] |\n|---|\n| [[Old\\|y]] |", "| [[New\\|x]] |\n|---|\n| [[New\\|y]] |"),
+    ] {
+        let ix = vault([("Old.md", ""), ("x.md", before.clone())])?
+        assert after(ix, note_move("Old.md", "New.md")?) == [("New.md", ""), ("x.md", want.clone())]
+    }
+}
+
+test "a bare name stays bare while it still finds the note, and becomes a path when it does not" {
+    let ix = vault([("a/Note.md", ""), ("x.md", "[[Note]] [t](a/Note.md)")])?
+    assert after(ix, note_move("a/Note.md", "b/Note.md")?)[1].1 == "[[Note]] [t](b/Note.md)"
+    // Another note already answers to the new name.
+    let taken = vault([("Taken.md", ""), ("a/Note.md", ""), ("x.md", "[[Note]]")])?
+    assert after(taken, note_move("a/Note.md", "a/Taken.md")?)[2].1 == "[[a/Taken]]"
+    // The old name now finds a different note.
+    let twin = vault([("Note.md", ""), ("a/Note.md", ""), ("x.md", "[[Note]] [[a/Note]]")])?
+    assert after(twin, note_move("Note.md", "b/c/Note.md")?)[2].1 == "[[b/c/Note]] [[a/Note]]"
+}
+
+test "links to other notes are left alone, even when a move changes what they find" {
+    let ix = vault([("a/Old.md", ""), ("b/Other.md", ""), ("x.md", "[[Other]] [[Ghost]] [[Old]]")])?
+    assert after(ix, note_move("a/Old.md", "a/Fresh.md")?)[2].1 == "[[Other]] [[Ghost]] [[Fresh]]"
+}
+
+test "relative links inside a moved note are rebased, wiki links are not" {
+    let ix = vault([
+        ("a/N.md", "[s](Sib.md) ![p](img/p%201.png) [g](ghost.md) [w](https://x.y/z.md) [u](nope.pdf) [[Sib]] [me](N.md#top)"),
+        ("a/Sib.md", ""), ("a/img/p 1.png", ""),
+    ])?
+    assert after(ix, note_move("a/N.md", "b/N 2.md")?)[0] == (
+        "b/N 2.md",
+        "[s](../a/Sib.md) ![p](../a/img/p%201.png) [g](../a/ghost.md) [w](https://x.y/z.md) [u](nope.pdf) [[Sib]] [me](N%202.md#top)",
+    )
+}
+
+test "a folder rename keeps links into, out of and within it" {
+    let ix = vault([
+        ("a/One.md", "[[Two]] [t](Two.md) [o](../Out.md) [[a/Two]]"), ("a/Two.md", ""), ("a/pic.png", ""),
+        ("Out.md", "[[a/One|1]] [[One]] [t](a/One.md) ![[a/pic.png]] ![p](a/pic.png)"),
+    ])?
+    let m = Move.Folder { from: vein.path.FolderPath.parse("a")?, to: vein.path.FolderPath.parse("deep/z")? }
+    assert after(ix, m) == [
+        ("Out.md", "[[deep/z/One|1]] [[One]] [t](deep/z/One.md) ![[deep/z/pic.png]] ![p](deep/z/pic.png)"),
+        ("deep/z/One.md", "[[Two]] [t](Two.md) [o](../../Out.md) [[deep/z/Two]]"),
+        ("deep/z/Two.md", ""),
+    ]
+}
+
+test "a link nobody can spell is reported, not broken quietly" {
+    let ix = vault([("Old.md", ""), ("x.md", "[[Old]] [t](Old.md)")])?
+    let plan = ix.plan(note_move("Old.md", "C#/Old.md")?)
+    assert plan.stuck.is_empty() && plan.edits[0].text == "[[Old]] [t](C%23/Old.md)"
+    let hashed = ix.plan(note_move("Old.md", "C#.md")?)
+    assert hashed.stuck == [1]
+    assert hashed.edits[0].text == "[[Old]] [t](C%23.md)"
+}
+
+test "every planned link leads to the moved note, for awkward names" {
+    for name in ["a (b)", "100% café", "x & y", "q?", "a:b", "tick`s", "back\\slash", "it's \"quoted\"", "日本 語", "<angle>"] {
+        let ix = vault([("Old.md", ""), ("d/x.md", "[a](../Old.md) [b](<../Old.md>) [[Old]]")])?
+        let m = note_move("Old.md", "new place/$name.md")?
+        let plan = ix.plan(m)
+        let moved = vault([("new place/$name.md", ""), ("d/x.md", plan.edits[0].text.clone())])?
+        assert moved.targets[0] == [Target.Note { id: 1 }, .Note(1), .Note(1)]
+        assert plan.stuck.is_empty()
+    }
+}

@@ -1,0 +1,276 @@
+/// The only module that touches the file system.
+///
+/// Every operation takes a validated path, checks that no folder on the way is a symlink, and
+/// refuses to replace a file it was not asked to replace.
+namespace vein.vault
+
+/// An open vault: the absolute path of its folder.
+@derive(Eq)
+pub struct Vault { priv root: str }
+
+/// Why the file system said no.
+@derive(Eq, Show)
+pub enum Trouble {
+    Taken { path: str }
+    Gone { path: str }
+    /// A symlink stands where a real file or folder must be.
+    Linked { path: str }
+    NotFolder { path: str }
+    /// A folder cannot move into itself.
+    Inside { path: str }
+    Failed { path: str, why: str }
+}
+
+pub fn Trouble.message(t: Trouble) -> str {
+    match t {
+        .Taken { path } => "“$path” already exists.",
+        .Gone { path } => "“$path” is not there.",
+        .Linked { path } => "“$path” is a link to somewhere else, so vein won't change it.",
+        .NotFolder { path } => "“$path” is not a folder.",
+        .Inside { path } => "“$path” can't move into itself.",
+        .Failed { path, why } => "“$path”: $why.",
+    }
+}
+
+priv fn failed(path: str, why: std.sys.IoError) -> Trouble {
+    match why.kind {
+        .NotFound => .Gone { path: path.clone() },
+        .Exists => .Taken { path: path.clone() },
+        .Denied | .NotPermitted => .Failed { path: path.clone(), why: "permission denied" },
+        _ => .Failed { path: path.clone(), why: "${why.kind}" },
+    }
+}
+
+/// What is in the vault. Symlinked folders are left out.
+pub struct Listing {
+    pub notes: Vec<vein.index.Note>
+    pub files: Vec<str>
+    pub folders: Vec<vein.path.FolderPath>
+    /// Vault paths that could not be read.
+    pub unread: Vec<str>
+}
+
+pub fn Vault.open(folder: str) -> Vault needs { std.sys.Fs } fails { Trouble } {
+    let root = try { std.sys.Fs.resolve(folder)? } catch { why => fail failed(folder, why) }
+    let kind = try { std.sys.Fs.lstat(root)?.kind } catch { why => fail failed(folder, why) }
+    if kind != .Dir { fail .NotFolder { path: folder.clone() } }
+    Vault { root }
+}
+
+pub fn Vault.root(v: Vault) -> view str { v.root }
+
+pub fn Vault.name(v: Vault) -> view str {
+    v.root[std.text.rskip_bytes(v.root, v.root.len) { b => b != '/' }..v.root.len]
+}
+
+/// The vault path of an absolute `path`, or `.None` when it lies outside.
+pub fn Vault.inside(v: Vault, path: str) -> Option<str> {
+    if !std.text.starts_with(path, v.root) || path.len <= v.root.len + 1 || path.byte(v.root.len) != '/' { return .None }
+    .Some(path[v.root.len + 1..path.len].clone())
+}
+
+priv fn Vault.absolute(v: Vault, path: view str) -> str {
+    if path == "" { v.root.clone() } else if v.root == "/" { "/$path" } else { "${v.root}/$path" }
+}
+
+priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.kind == b.kind && a.len == b.len && a.modified == b.modified && a.changed == b.changed && a.inode == b.inode && a.dev == b.dev
+}
+
+/// Metadata for the entry at `path`. A symlink to a file reads as that file with kind `Symlink`;
+/// any other symlink is `Gone`.
+priv fn Vault.look(v: Vault, path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Trouble } {
+    let own = try { std.sys.Fs.lstat(v.absolute(path))? } catch { why => fail failed(path, why) }
+    if own.kind != .Symlink { return own }
+    let end = try { std.sys.Fs.lstat(std.sys.Fs.resolve(v.absolute(path))?)? } catch { why => {
+        let _ = why
+        fail .Gone { path: path.clone() }
+    } }
+    if end.kind != .File { fail .Gone { path: path.clone() } }
+    std.sys.Stat { kind: .Symlink, ..end }
+}
+
+/// Reads one note. Its text is `.None` when the file is not UTF-8.
+pub fn Vault.read(v: Vault, path: vein.path.NotePath) -> vein.index.Note needs { std.sys.Fs } fails { Trouble } {
+    let name = path.text().to_owned()
+    // The metadata comes first: a write in between makes it stale, and the next load reads again.
+    let seen = v.look(name)?
+    vein.index.Note.new(path.clone(), v.text_of(name)?, .Some(seen))
+}
+
+priv fn Vault.text_of(v: Vault, path: str) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
+    let bytes = try { std.sys.Fs.read(v.absolute(path))? } catch { why => fail failed(path, why) }
+    try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Reads the vault, reusing the notes in `known` whose files have not changed.
+pub fn Vault.load(v: Vault, move known: Vec<vein.index.Note>) -> Listing needs { std.sys.Fs } {
+    let old: Map<str, vein.index.Note> = Map.new()
+    for note in move known { old.insert(note.path.text().to_owned(), note) }
+    let out = Listing { notes: [], files: [], folders: [vein.path.FolderPath.root()], unread: [] }
+    let next: u64 = 0
+    while next < out.folders.len() {
+        let folder = out.folders[next].clone()
+        next += 1
+        try { v.load_folder(folder, mut old, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
+    }
+    out
+}
+
+/// Notes a path that could not be read. One that vanished during the walk is no trouble.
+priv fn Listing.missed(mut l: Listing, path: str, why: Trouble) {
+    if !(why is .Gone { .. }) { l.unread.push(path.clone()) }
+}
+
+priv fn Vault.load_folder(v: Vault, folder: vein.path.FolderPath, mut old: Map<str, vein.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+    let entries = try { std.sys.Fs.list(v.absolute(folder.text()))? } catch { why => fail failed(folder.text().to_owned(), why) }
+    for entry in entries {
+        if std.text.starts_with(entry.name, ".") { continue }
+        let inner = try { folder.child(entry.name)? } catch { why => fail .Failed { path: entry.name.clone(), why: why.message() } }
+        let path = inner.text().to_owned()
+        if entry.kind is .Dir {
+            out.folders.push(inner)
+            continue
+        }
+        try { v.load_file(path, mut old, mut out)? } catch { why => out.missed(path, why) }
+    }
+}
+
+priv fn Vault.load_file(v: Vault, path: str, mut old: Map<str, vein.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+    let seen = v.look(path)?
+    if seen.kind != .File && seen.kind != .Symlink { return }
+    let note = try { vein.path.NotePath.parse(path)? } catch { vein.path.PathRefused.NotNote => {
+        out.files.push(path.clone())
+        return
+    }, why => fail .Failed { path: path.clone(), why: why.message() } }
+    if old.remove(path) is .Some(known) && known.seen is .Some(before) && same_file(before, seen) {
+        out.notes.push(known)
+        return
+    }
+    out.notes.push(vein.index.Note.new(note, v.text_of(path)?, .Some(seen)))
+}
+
+/// Checks that every folder on the way to `folder` is a real one, making missing ones if asked.
+/// Without this, a symlinked folder would let a write land outside the vault.
+priv fn Vault.check_folder(v: Vault, folder: vein.path.FolderPath, make: bool) needs { std.sys.Fs } fails { Trouble } {
+    if folder.is_root() { return }
+    v.check_folder(folder.parent(), make)?
+    let path = folder.text().to_owned()
+    let kind = try { std.sys.Fs.lstat(v.absolute(path))?.kind } catch { why => {
+        if !make || why.kind != .NotFound { fail failed(path, why) }
+        try { std.sys.Fs.create_dir(v.absolute(path))? } catch { again => fail failed(path, again) }
+        return
+    } }
+    if kind is .Symlink { fail .Linked { path } }
+    if kind != .Dir { fail .NotFolder { path } }
+}
+
+/// Writes a new note, never over an existing file.
+pub fn Vault.create_note(v: Vault, path: vein.path.NotePath, text: str) needs { std.sys.Fs } fails { Trouble } {
+    v.check_folder(path.folder(), true)?
+    let name = path.text().to_owned()
+    try {
+        let fd = std.sys.Fs.open(v.absolute(name), .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, text)?
+    } catch { why => fail failed(name, why) }
+}
+
+pub fn Vault.create_folder(v: Vault, folder: vein.path.FolderPath) needs { std.sys.Fs } fails { Trouble } {
+    v.check_folder(folder.parent(), true)?
+    let path = folder.text().to_owned()
+    try { std.sys.Fs.create_dir(v.absolute(path))? } catch { why => fail failed(path, why) }
+}
+
+/// How a save ended. Only `Done` wrote anything.
+@derive(Eq, Show)
+pub enum Saved {
+    Done { seen: std.sys.Stat }
+    /// The file already holds this text.
+    Same
+    /// The file no longer holds `base`, the text the edits started from.
+    Changed
+    Gone
+}
+
+/// Replaces the note's text in one step, but only while the file still holds `base`.
+pub fn Vault.save(v: Vault, path: vein.path.NotePath, base: str, text: str) -> Saved needs { std.sys.Fs } fails { Trouble } {
+    let name = path.text().to_owned()
+    v.check_folder(path.folder(), false) catch { Trouble.Gone { .. } => return .Gone, _ => ? }
+    let kind = try { v.look(name)?.kind } catch { Trouble.Gone { .. } => return .Gone, _ => ? }
+    if kind != .File { fail .Linked { path: name } }
+    let disk = v.text_of(name)?
+    if disk == .Some(text.clone()) { return .Same }
+    if disk != .Some(base.clone()) { return .Changed }
+    try { std.sys.write_text(v.absolute(name), text)? } catch { why => fail failed(name, why) }
+    .Done { seen: v.look(name)? }
+}
+
+/// Renames or moves a note or folder, never over an existing one. Changing only the case of a
+/// name works on a disk that ignores case.
+pub fn Vault.move_item(v: Vault, m: vein.index.Move) needs { std.sys.Fs } fails { Trouble } {
+    let (from, to, home, new_home) = match m {
+        .Note { from, to } => (from.text().to_owned(), to.text().to_owned(), from.folder(), to.folder()),
+        .Folder { from, to } => {
+            if from != to && from.holds(to.text().to_owned()) { fail .Inside { path: from.text().to_owned() } }
+            (from.text().to_owned(), to.text().to_owned(), from.parent(), to.parent())
+        }
+    }
+    v.check_folder(home, false)?
+    v.check_folder(new_home, true)?
+    v.relocate(from, to)?
+}
+
+priv fn Vault.relocate(v: Vault, from: str, to: str) needs { std.sys.Fs } fails { Trouble } {
+    if from == to { return }
+    let source = try { std.sys.Fs.lstat(v.absolute(from))? } catch { why => fail failed(from, why) }
+    if source.kind is .Symlink { fail .Linked { path: from.clone() } }
+    let taken = try { Option.Some(std.sys.Fs.lstat(v.absolute(to))?) } catch { why => {
+        if why.kind != .NotFound { fail failed(to, why) }
+        Option<std.sys.Stat>.None
+    } }
+    if taken is .Some(there) {
+        // The same file under another spelling. Two hard links would share an inode but not a name.
+        let respelled = there.inode == source.inode && there.dev == source.dev && vein.path.fold(from) == vein.path.fold(to)
+        if !respelled { fail .Taken { path: to.clone() } }
+        try { std.sys.Fs.rename(v.absolute(from), v.absolute(to))? } catch { why => fail failed(from, why) }
+        return
+    }
+    if source.kind is .Dir {
+        // Renaming a folder can only ever replace an empty folder, so losing a race costs nothing.
+        try { std.sys.Fs.rename(v.absolute(from), v.absolute(to))? } catch { why => fail failed(from, why) }
+        return
+    }
+    // A second name is refused when the target exists, which a plain rename would not do.
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(v.absolute(from)), std.path.OsPath.from_str(v.absolute(to)))? } catch { why => {
+        if why.kind is .Exists { fail .Taken { path: to.clone() } }
+        // Disks without hard links leave the check above as the only guard.
+        try { std.sys.Fs.rename(v.absolute(from), v.absolute(to))? } catch { again => fail failed(from, again) }
+        return
+    } }
+    try { std.sys.Fs.remove(v.absolute(from))? } catch { why => fail failed(from, why) }
+}
+
+/// Moves `item` into `.trash`, under a name nothing there has.
+pub fn Vault.trash(v: Vault, item: vein.path.Item) needs { std.sys.Fs } fails { Trouble } {
+    let path = item.text()
+    v.check_folder(item.parent(), false)?
+    let bin = v.absolute(".trash")
+    let kind = try { std.sys.Fs.lstat(bin)?.kind } catch { why => {
+        if why.kind != .NotFound { fail failed(".trash", why) }
+        try { std.sys.Fs.create_dir(bin)? } catch { again => fail failed(".trash", again) }
+        std.sys.FileKind.Dir
+    } }
+    if kind != .Dir { fail .NotFolder { path: ".trash" } }
+    let name = path[std.text.rskip_bytes(path, path.len) { b => b != '/' }..path.len].clone()
+    let stem = if vein.path.is_note_name(name) { name.len - 3 } else { name.len }
+    let copy: u64 = 1
+    while true {
+        let free = if copy == 1 { name.clone() } else { "${name[0..stem]} $copy${name[stem..name.len]}" }
+        copy += 1
+        try {
+            v.relocate(path, ".trash/$free")?
+            return
+        } catch { Trouble.Taken { .. } => continue, _ => ? }
+    }
+}

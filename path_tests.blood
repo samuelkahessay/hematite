@@ -41,12 +41,12 @@ test "a typed name stays one segment" {
 
 test "relative links resolve against the note's folder and never climb out" {
     let deep = FolderPath.parse("a/b")?
-    assert resolve(deep, "x.md")? == "a/b/x.md"
-    assert resolve(deep, "./x.md")? == "a/b/x.md"
-    assert resolve(deep, "../../x.md")? == "x.md"
-    assert resolve(deep, "/top/x.md")? == "top/x.md"
-    let climbed = try { resolve(deep, "../../../x.md")?; false } catch { why => why == .Escapes }
-    assert climbed
+    assert resolve(deep, "x.md") == .Some("a/b/x.md")
+    assert resolve(deep, "./x.md") == .Some("a/b/x.md")
+    assert resolve(deep, "../../x.md") == .Some("x.md")
+    assert resolve(deep, "/top/x.md") == .Some("top/x.md")
+    assert resolve(deep, "../../../x.md") is .None
+    assert resolve(deep, "../..") is .None
 }
 
 test "relative writes the shortest way from a folder to a file" {

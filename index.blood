@@ -1,0 +1,338 @@
+/// What links to what. Pure: the vault hands in the files, and renames come back as edits.
+namespace vein.index
+
+pub struct Note {
+    pub path: vein.path.NotePath
+    /// `.None` when the file is not valid UTF-8: the note exists, but has no links and is never written.
+    pub text: Option<str>
+    pub links: Vec<vein.links.Link> = []
+    /// The file's metadata when `text` was read, so a rescan can skip files that did not change.
+    pub seen: Option<std.sys.Stat> = .None
+}
+
+pub fn Note.new(move path: vein.path.NotePath, move text: Option<str>, seen: Option<std.sys.Stat> = .None) -> Note {
+    let links = if text is .Some(source) { vein.links.scan(source) } else { [] }
+    Note { path, text, links, seen }
+}
+
+/// Where a link leads.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Note { id: u64 }
+    /// A file in the vault that is not a note.
+    File { id: u64 }
+    Missing
+    /// A Markdown link to something other than a note that the vault does not hold.
+    Nothing
+}
+
+/// One link: which note holds it, and its place in that note's `links`.
+@derive(Copy, Eq, Show)
+pub struct LinkAt {
+    pub note: u64
+    pub link: u64
+}
+
+/// Finds files by the path or name a link gives, ignoring case and accent composition.
+priv struct Names {
+    texts: Vec<str>
+    paths: Map<str, Vec<u64>>
+    names: Map<str, Vec<u64>>
+}
+
+priv fn name_of(path: str) -> view str {
+    path[std.text.rskip_bytes(path, path.len) { b => b != '/' }..path.len]
+}
+
+priv fn Names.new(move texts: Vec<str>) -> Names {
+    let paths: Map<str, Vec<u64>> = Map.new()
+    let names: Map<str, Vec<u64>> = Map.new()
+    for id in 0..texts.len() {
+        paths.push_entry(vein.path.fold(texts[id]), id)
+        names.push_entry(vein.path.fold(name_of(texts[id])), id)
+    }
+    Names { texts, paths, names }
+}
+
+/// The file at exactly `path`. Two paths that differ only by case can exist on a case-sensitive
+/// disk, and then the one typed exactly wins.
+priv fn Names.at(n: Names, path: str) -> Option<u64> {
+    let .Some(ids) = n.paths.get_view_str(vein.path.fold(path)) else { return .None }
+    for id in ids {
+        if n.texts[id] == path { return .Some(id) }
+    }
+    .Some(ids[0])
+}
+
+/// The file called `name`: the one in `folder` first, then the shortest path, then alphabetical.
+priv fn Names.called(n: Names, name: str, folder: str) -> Option<u64> {
+    let .Some(ids) = n.names.get_view_str(vein.path.fold(name)) else { return .None }
+    let best = ids[0]
+    for id in ids {
+        if n.closer(id, best, folder) { best = id }
+    }
+    .Some(best)
+}
+
+priv fn Names.closer(n: Names, a: u64, b: u64, folder: str) -> bool {
+    let (x, y) = (n.texts.get_view(a) ?? "", n.texts.get_view(b) ?? "")
+    let here_x = parent_of(x) == folder
+    let here_y = parent_of(y) == folder
+    if here_x != here_y { return here_x }
+    let size = std.text.char_count(x).cmp(std.text.char_count(y))
+    if size != .Equal { return size == .Less }
+    let order = vein.path.fold(x).cmp(vein.path.fold(y))
+    if order != .Equal { order == .Less } else { x < y }
+}
+
+priv fn parent_of(path: str) -> view str {
+    let at = std.text.rskip_bytes(path, path.len) { b => b != '/' }
+    path[0..std.num.max(at, 1) - 1]
+}
+
+pub struct Index {
+    /// Ordered by path.
+    pub notes: Vec<Note>
+    pub files: Vec<str>
+    priv note_names: Names
+    priv file_names: Names
+    /// `targets[note][link]` is where that link leads.
+    pub targets: Vec<Vec<Target>>
+    /// The links leading to each note, from other notes and in note order.
+    pub incoming: Vec<Vec<LinkAt>>
+}
+
+pub fn Index.new(move notes: Vec<Note>, move files: Vec<str>) -> Index {
+    notes.sort_by { a, b => a.path.text().cmp(b.path.text()) }
+    files.sort()
+    let note_names = Names.new([note.path.link_text().to_owned() for note in notes])
+    let file_names = Names.new(files.clone())
+    let ix = Index { notes, files, note_names, file_names, targets: [], incoming: [] }
+    for id in 0..ix.notes.len() { ix.targets.push(ix.resolve_all(id)) }
+    ix.count_incoming()
+    ix
+}
+
+pub fn Index.empty() -> Index { Index.new([], []) }
+
+/// Replaces one note's text. Paths stay as they are, so only this note's links resolve again.
+pub fn Index.set_text(mut ix: Index, id: u64, move text: str, seen: Option<std.sys.Stat>) {
+    ix.notes[id].links = vein.links.scan(text)
+    ix.notes[id].text = .Some(text)
+    ix.notes[id].seen = seen
+    ix.targets[id] = ix.resolve_all(id)
+    ix.count_incoming()
+}
+
+priv fn Index.count_incoming(mut ix: Index) {
+    let incoming: Vec<Vec<LinkAt>> = [[] for _ in 0..ix.notes.len()]
+    for note in 0..ix.targets.len() {
+        for link in 0..ix.targets[note].len() {
+            if ix.targets[note][link] is .Note(id) && id != note { incoming[id].push(LinkAt { note, link }) }
+        }
+    }
+    ix.incoming = incoming
+}
+
+priv fn Index.resolve_all(ix: Index, id: u64) -> Vec<Target> {
+    [ix.resolve(id, link) for link in ix.notes[id].links]
+}
+
+/// Where `link`, written in note `from`, leads.
+pub fn Index.resolve(ix: Index, from: u64, link: vein.links.Link) -> Target {
+    if link.target.len == 0 { return .Note(from) }
+    let folder = ix.notes[from].path.folder()
+    if link.style is .Wiki { find_wiki(ix.note_names, ix.file_names, folder, link.target) }
+    else { find_relative(ix.note_names, ix.file_names, folder, link.target) }
+}
+
+/// The note at exactly this path.
+pub fn Index.id_of(ix: Index, path: vein.path.NotePath) -> Option<u64> {
+    let .Some(id) = ix.note_names.at(path.link_text().to_owned()) else { return .None }
+    if ix.notes[id].path == path { .Some(id) } else { .None }
+}
+
+priv fn without_md(path: str) -> view str {
+    if vein.path.is_note_name(path) { path[0..path.len - 3] } else { path[0..path.len] }
+}
+
+/// A wiki target is a vault path or, with no slash, a file name.
+priv fn find_wiki(notes: Names, files: Names, folder: vein.path.FolderPath, typed: str) -> Target {
+    let full = typed[if std.text.starts_with(typed, "/") { 1 } else { 0 }..typed.len].clone()
+    let bare = !std.text.contains(typed, "/")
+    let short = without_md(full).to_owned()
+    if notes.at(short) is .Some(id) { return .Note(id) }
+    if bare && notes.called(short, folder.text()) is .Some(id) { return .Note(id) }
+    if files.at(full) is .Some(id) { return .File(id) }
+    if bare && files.called(full, folder.text()) is .Some(id) { return .File(id) }
+    .Missing
+}
+
+/// A Markdown target is a path from the note's own folder.
+priv fn find_relative(notes: Names, files: Names, folder: vein.path.FolderPath, typed: str) -> Target {
+    let note = vein.path.is_note_name(typed)
+    let miss: Target = if note { .Missing } else { .Nothing }
+    // `.None` is outside the vault, so nothing here can match.
+    let .Some(path) = vein.path.resolve(folder, typed) else { return miss }
+    if note {
+        if notes.at(without_md(path).to_owned()) is .Some(id) { return .Note(id) }
+    } else if files.at(path) is .Some(id) {
+        return .File(id)
+    }
+    miss
+}
+
+/// Each distinct link as vault paths, sorted. A missing target is `?` and the name as typed.
+/// Links from a note to itself are left out.
+pub fn Index.edges(ix: Index) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for from in 0..ix.notes.len() {
+        for i in 0..ix.targets[from].len() {
+            let to = match ix.targets[from][i] {
+                .Note(id) => if id == from { continue } else { ix.notes[id].path.text().to_owned() },
+                .Missing => "?${ix.notes[from].links[i].target}",
+                .File(_) | .Nothing => continue,
+            }
+            out.push((ix.notes[from].path.text().to_owned(), to))
+        }
+    }
+    out.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    out.dedup()
+    out
+}
+
+/// The line of `text` around `span`, without its indent, list or quote marks.
+pub fn context(text: str, span: vein.links.Span) -> str {
+    let start = std.text.rskip_bytes(text, span.start) { b => b != '\n' }
+    let end = std.text.find_byte_in(text, span.end, text.len, '\n')
+    while start < span.start && (text.byte(start) == '>' || text.byte(start) == '#' || std.text.is_ascii_space(text.byte(start))) { start += 1 }
+    std.text.trim(text[start..end].clone())
+}
+
+/// A note or folder changing place.
+@derive(Eq, Show)
+pub enum Move {
+    Note { from: vein.path.NotePath, to: vein.path.NotePath }
+    Folder { from: vein.path.FolderPath, to: vein.path.FolderPath }
+}
+
+/// Where the file at `path` is once the move is done.
+pub fn Move.apply(m: Move, path: str) -> str {
+    match m {
+        .Note { from, to } => if path == from.text() { to.text().to_owned() } else { path.clone() },
+        .Folder { from, to } => if from.holds(path) { vein.path.rebase(path, from, to) } else { path.clone() },
+    }
+}
+
+pub fn Move.apply_note(m: Move, path: vein.path.NotePath) -> vein.path.NotePath {
+    match m {
+        .Note { from, to } => if path == from { to.clone() } else { path.clone() },
+        .Folder { from, to } => path.rebase(from, to),
+    }
+}
+
+/// A note whose text must change with a move. `note` is its id in the index that made the plan.
+@derive(Eq, Show)
+pub struct Edit {
+    pub note: u64
+    pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Plan {
+    pub edits: Vec<Edit>
+    /// Notes holding a link that no spelling can point at the new place.
+    pub stuck: Vec<u64>
+}
+
+/// The names in the vault once a move is done.
+priv struct After {
+    notes: Names
+    files: Names
+}
+
+/// True when `typed`, written in `folder`, reaches `target`, whose file is now at `to`.
+priv fn After.leads(a: After, style: vein.links.Style, folder: vein.path.FolderPath, typed: str, target: Target, to: str) -> bool {
+    if style is .Wiki { return find_wiki(a.notes, a.files, folder, typed) == target }
+    // A missing target has no id to compare, but its relative path still names a place.
+    if target is .Missing { return vein.path.resolve(folder, typed) == .Some(to.clone()) }
+    find_relative(a.notes, a.files, folder, typed) == target
+}
+
+/// The new text for a link's path, in the style it was written, or `.None` when none works.
+priv fn After.spell(a: After, link: vein.links.Link, folder: vein.path.FolderPath, target: Target, to: str) -> Option<str> {
+    let rooted = std.text.starts_with(link.target, "/")
+    let angle = match link.style {
+        .Wiki => {
+            let full = if target is .Note(_) && !vein.path.is_note_name(link.target) { without_md(to).to_owned() } else { to.clone() }
+            let name = name_of(full).to_owned()
+            if !std.text.contains(link.target, "/") && vein.links.spells(name) && a.leads(.Wiki, folder, name, target, to) { return .Some(name) }
+            if rooted { full = "/$full" }
+            return if vein.links.spells(full) && a.leads(.Wiki, folder, full, target, to) { .Some(full) } else { .None }
+        }
+        .Inline { angle } | .Definition { angle } => angle,
+    }
+    let path = if rooted { "/$to" } else { vein.path.relative(folder, to) }
+    if std.text.starts_with(link.target, "./") && !std.text.starts_with(path, "../") { path = "./$path" }
+    .Some(vein.links.encode_path(path, angle))
+}
+
+/// The edits that keep every link to a moved file, and every relative link inside a moved note,
+/// leading where it did. A link that still leads there is left alone.
+pub fn Index.plan(ix: Index, m: Move) -> Plan {
+    let moved = [m.apply_note(note.path) for note in ix.notes]
+    let after = After {
+        notes: Names.new([path.link_text().to_owned() for path in moved])
+        files: Names.new([m.apply(file) for file in ix.files])
+    }
+    let plan = Plan { edits: [], stuck: [] }
+    for id in 0..ix.notes.len() {
+        let .Some(text) = ix.notes[id].text else { continue }
+        let folder = moved[id].folder()
+        let changes: Vec<(vein.links.Span, str)> = []
+        let stuck = false
+        for i in 0..ix.targets[id].len() {
+            let link = ix.notes[id].links[i]
+            let target = ix.targets[id][i]
+            let .Some(to) = ix.place_after(m, moved, id, link, target) else { continue }
+            if after.leads(link.style, folder, link.target, target, to) { continue }
+            match after.spell(link, folder, target, to) {
+                .Some(path) => changes.push((link.path, path)),
+                .None => stuck = true,
+            }
+        }
+        if stuck { plan.stuck.push(id) }
+        if !changes.is_empty() { plan.edits.push(Edit { note: id, text: splice(text, changes) }) }
+    }
+    plan
+}
+
+/// The vault path `link` must reach after the move, or `.None` when there is nothing to keep.
+priv fn Index.place_after(ix: Index, m: Move, moved: Vec<vein.path.NotePath>, from: u64, link: vein.links.Link, target: Target) -> Option<str> {
+    if link.target.len == 0 { return .None }
+    match target {
+        .Note(id) => .Some(moved[id].text().to_owned()),
+        .File(id) => .Some(m.apply(ix.files[id])),
+        .Nothing => .None,
+        .Missing => {
+            if link.style is .Wiki { return .None }
+            let .Some(path) = vein.path.resolve(ix.notes[from].path.folder(), link.target) else { return .None }
+            .Some(m.apply(path))
+        }
+    }
+}
+
+/// `text` with each span replaced. Spans do not overlap.
+priv fn splice(text: str, changes: Vec<(vein.links.Span, str)>) -> str {
+    let order = changes.clone()
+    order.sort_by { a, b => a.0.start.cmp(b.0.start) }
+    let out = std.text.Builder.with_capacity(text.len + 64)
+    let at: u64 = 0
+    for change in order {
+        out.push_str(text[at..change.0.start])
+        out.push_str(change.1)
+        at = change.0.end
+    }
+    out.push_str(text[at..text.len])
+    out.finish()
+}

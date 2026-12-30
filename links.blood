@@ -218,6 +218,31 @@ pub fn percent_decode(raw: str) -> str {
     out
 }
 
+/// `path` as a Markdown destination, percent-encoding only what would end or change it.
+pub fn encode_path(path: str, angle: bool) -> str {
+    let out = std.text.Builder.with_capacity(path.len + 8)
+    for c in path.chars() {
+        let plain = match c {
+            '%' | '<' | '>' | '#' | '?' | '\\' | '`' | '|' | ':' => false,
+            ' ' | '(' | ')' | '[' | ']' => angle,
+            _ => c > ' ' && c != 127,
+        }
+        if plain {
+            out.push_char(c)
+        } else {
+            out.push_str("%")
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+    out.finish()
+}
+
+/// True when a wiki link can hold exactly `target`.
+pub fn spells(target: str) -> bool {
+    let links = in_text("[[$target]]")
+    links.len() == 1 && links[0].target == target && links[0].heading.len == 0
+}
+
 /// A Markdown destination as a link to a file in the vault. `.None` for web addresses and for
 /// anchors in the same note.
 priv fn file_link(b: [u8], dest: Dest, style: Style, span: Span, label: Span) -> Option<Link> {

@@ -1,13 +1,55 @@
+/// Arguments and the window.
 namespace vein
 
-pub fn greet() -> str {
-    "hello from vein\n"
+priv const USAGE: str = "usage: vein [FOLDER]         open a vault\n       vein graph FOLDER    print its link graph as JSON"
+
+/// What the command line asked for.
+@derive(Eq, Show)
+pub enum Command {
+    Open { folder: Option<str> }
+    Graph { folder: str }
+    Help
+    Wrong
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub fn parse_args(args: Vec<str>) -> Command {
+    if args.is_empty() { return .Open(.None) }
+    if args[0] == "--help" || args[0] == "-h" { return .Help }
+    if args[0] == "graph" { return if args.len() == 2 { .Graph(args[1].clone()) } else { .Wrong } }
+    if args.len() > 1 || std.text.starts_with(args[0], "-") { return .Wrong }
+    .Open(.Some(args[0].clone()))
 }
 
-test "greets" {
-    assert greet() == "hello from vein\n"
+@derive(std.Json)
+priv struct GraphReport {
+    notes: u64
+    edges: Vec<Vec<str>>
+}
+
+priv fn print_graph(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { vein.vault.Trouble, std.sys.IoError } {
+    let listing = vein.vault.Vault.open(folder)?.load([])
+    for path in listing.unread { std.sys.Stdio.eprintln("vein: could not read “$path”") }
+    let ix = vein.index.Index.new(listing.notes, listing.files)
+    let report = GraphReport { notes: ix.notes.len(), edges: [[edge.0.clone(), edge.1.clone()] for edge in ix.edges()] }
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
+    match parse_args(args) {
+        .Help => try { std.sys.Stdio.write_out("$USAGE\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+        .Wrong => {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        }
+        .Graph { folder } => try { print_graph(folder)?; 0 } catch {
+            std.sys.IoError { .. } => 1,
+            why => {
+                std.sys.Stdio.eprintln("vein: ${why.message()}")
+                1
+            }
+        },
+        .Open { .. } => 0,
+    }
 }

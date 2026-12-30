@@ -1,0 +1,12 @@
+namespace vein
+
+test "arguments" {
+    assert parse_args([]) == .Open(.None)
+    assert parse_args(["notes"]) == .Open(.Some("notes"))
+    assert parse_args(["./graph"]) == .Open(.Some("./graph"))
+    assert parse_args(["graph", "notes"]) == .Graph("notes")
+    assert parse_args(["graph"]) == .Wrong
+    assert parse_args(["--nope"]) == .Wrong
+    assert parse_args(["a", "b"]) == .Wrong
+    assert parse_args(["-h"]) == .Help
+}
