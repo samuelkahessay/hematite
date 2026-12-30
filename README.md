@@ -182,22 +182,30 @@ Files that Hematite could not read are named on standard error. They do not chan
 
 ## Where things are
 
-| File | What it holds |
+| In `src/notes/` | What it holds |
 |:--|:--|
 | `path.blood` | Paths that can only name places inside the vault |
 | `links.blood` | The one scanner that decides what is a link |
 | `index.blood` | Where links lead, backlinks, and the edits a move needs |
 | `search.blood` | Finding text in titles and lines |
-| `graph.blood` | Nodes, layout, camera and pointer |
 | `vault.blood` | All access to note files |
 | `cache.blood` | What Hematite remembers of a vault between launches |
+
+| In `src/app/` | What it holds |
+|:--|:--|
 | `app.blood` | What the window shows, and how each message changes it |
+| `session.blood` | What the app reopens with |
 | `page.blood`, `flow.blood`, `editor.blood`, `tree.blood` | The reading page, line breaking, text editing, and the sidebar's rows |
+| `graph.blood` | Nodes, layout, camera and pointer |
 | `theme.blood`, `obsidian.blood` | Themes, built-in presets, and reading Obsidian theme colours |
-| `view*.blood`, `look.blood` | Drawing, sizes and fonts |
-| `window.blood` | The window and the watcher |
-| `main.blood`, `operand.blood`, `report.blood` | The command line, what its words mean, and the JSON it prints |
-| `bench/` | The comparison with Obsidian, Scoria and Bloodstone |
+
+| Elsewhere | What it holds |
+|:--|:--|
+| `src/view/` | The window and its watcher, drawing, sizes and fonts |
+| `src/cli/` | The command line, what its words mean, and the JSON it prints |
+| `tests/` | The tests, one file for each source file they cover |
+| `bench/` | The comparison with Obsidian, Scoria and Bloodstone, and the graph's timing |
+| `docs/` | The pictures, and `shots.blood`, which draws the interface to PNG files |
 | `mac/` | The Mac app: its icon, its settings and the script that builds it |
 
 ## Licence
