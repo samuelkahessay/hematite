@@ -143,24 +143,42 @@ priv fn Vault.load_file(v: Vault, path: str, mut old: Map<str, vein.index.Note>,
     out.notes.push(vein.index.Note.new(note, v.text_of(path)?, .Some(seen)))
 }
 
-/// Checks that every folder on the way to `folder` is a real one, making missing ones if asked.
+/// What to do about a folder that is not there.
+@derive(Copy, Eq)
+priv enum Missing { Refuse, Make, Allow }
+
+/// Checks that every folder on the way to `folder` is a real one.
 /// Without this, a symlinked folder would let a write land outside the vault.
-priv fn Vault.check_folder(v: Vault, folder: vein.path.FolderPath, make: bool) needs { std.sys.Fs } fails { Trouble } {
+priv fn Vault.check_folder(v: Vault, folder: vein.path.FolderPath, missing: Missing) needs { std.sys.Fs } fails { Trouble } {
     if folder.is_root() { return }
-    v.check_folder(folder.parent(), make)?
+    v.check_folder(folder.parent(), missing)?
     let path = folder.text().to_owned()
     let kind = try { std.sys.Fs.lstat(v.absolute(path))?.kind } catch { why => {
-        if !make || why.kind != .NotFound { fail failed(path, why) }
-        try { std.sys.Fs.create_dir(v.absolute(path))? } catch { again => fail failed(path, again) }
+        if missing is .Refuse || why.kind != .NotFound { fail failed(path, why) }
+        if missing is .Make { try { std.sys.Fs.create_dir(v.absolute(path))? } catch { again => fail failed(path, again) } }
         return
     } }
     if kind is .Symlink { fail .Linked { path } }
     if kind != .Dir { fail .NotFolder { path } }
 }
 
+/// Fails when the permissions keep `path` from changing in `folder`, or in the nearest folder
+/// there is on the way to it. A disk without permissions reports a mode of 0.
+priv fn Vault.check_writable(v: Vault, folder: vein.path.FolderPath, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let seen = v.look(folder.text().to_owned()) catch {
+        Trouble.Gone { .. } if !folder.is_root() => return v.check_writable(folder.parent(), path)?,
+        _ => ?,
+    }
+    check_mode(seen, path)?
+}
+
+priv fn check_mode(seen: std.sys.Stat, path: str) fails { Trouble } {
+    if seen.mode != 0 && seen.mode & 0x80 == 0 { fail .Failed { path: path.clone(), why: "permission denied" } }
+}
+
 /// Writes a new note, never over an existing file.
 pub fn Vault.create_note(v: Vault, path: vein.path.NotePath, text: str) needs { std.sys.Fs } fails { Trouble } {
-    v.check_folder(path.folder(), true)?
+    v.check_folder(path.folder(), .Make)?
     let name = path.text().to_owned()
     try {
         let fd = std.sys.Fs.open(v.absolute(name), .CreateNew)?
@@ -170,7 +188,7 @@ pub fn Vault.create_note(v: Vault, path: vein.path.NotePath, text: str) needs { 
 }
 
 pub fn Vault.create_folder(v: Vault, folder: vein.path.FolderPath) needs { std.sys.Fs } fails { Trouble } {
-    v.check_folder(folder.parent(), true)?
+    v.check_folder(folder.parent(), .Make)?
     let path = folder.text().to_owned()
     try { std.sys.Fs.create_dir(v.absolute(path))? } catch { why => fail failed(path, why) }
 }
@@ -208,34 +226,89 @@ pub enum Saved {
 
 /// Replaces the note's text in one step, but only while the file still holds `base`.
 pub fn Vault.save(v: Vault, path: vein.path.NotePath, base: str, text: str) -> Saved needs { std.sys.Fs } fails { Trouble } {
+    if v.check_save(path, base, text)? is .Some(why) { return why }
     let name = path.text().to_owned()
-    v.check_folder(path.folder(), false) catch { Trouble.Gone { .. } => return .Gone, _ => ? }
-    let kind = try { v.look(name)?.kind } catch { Trouble.Gone { .. } => return .Gone, _ => ? }
-    if kind != .File { fail .Linked { path: name } }
-    let disk = v.text_of(name)?
-    if disk == .Some(text.clone()) { return .Same }
-    if disk != .Some(base.clone()) { return .Changed }
     try { replace(v.absolute(name), text)? } catch { why => fail failed(name, why) }
     .Done { seen: v.look(name)? }
+}
+
+/// Why `save` would write nothing, or `.None` when it would write.
+priv fn Vault.check_save(v: Vault, path: vein.path.NotePath, base: str, text: str) -> Option<Saved> needs { std.sys.Fs } fails { Trouble } {
+    let name = path.text().to_owned()
+    v.check_folder(path.folder(), .Refuse) catch { Trouble.Gone { .. } => return .Some(.Gone), _ => ? }
+    let seen = try { v.look(name)? } catch { Trouble.Gone { .. } => return .Some(.Gone), _ => ? }
+    if seen.kind != .File { fail .Linked { path: name } }
+    let disk = v.text_of(name)?
+    if disk == .Some(text.clone()) { return .Some(.Same) }
+    if disk != .Some(base.clone()) { return .Some(.Changed) }
+    check_mode(seen, name)?
+    v.check_writable(path.folder(), name)?
+    .None
+}
+
+/// How a move ended. Paths are those after the move.
+@derive(Eq, Show)
+pub struct Moved {
+    /// Notes whose links were rewritten.
+    pub changed: Vec<str>
+    /// Notes holding a link that should have been rewritten and was not.
+    pub failed: Vec<str>
+}
+
+/// Renames or moves an item and rewrites the links to it that `ix` holds. A note that no longer
+/// has the text `ix` read is left alone. A dry run gives the same answer and writes nothing.
+pub fn Vault.move_linked(v: Vault, ix: vein.index.Index, m: vein.index.Move, dry: bool) -> Moved needs { std.sys.Fs } fails { Trouble } {
+    let plan = ix.plan(m)
+    if dry { v.check_move(m)? } else { v.move_item(m)? }
+    let out = Moved { changed: [], failed: [m.apply_note(ix.notes[id].path).text().to_owned() for id in plan.stuck] }
+    for edit in plan.edits {
+        let old = ix.notes[edit.note].path
+        let new = m.apply_note(old)
+        let base = ix.notes[edit.note].text ?? ""
+        let done = try { if dry { v.check_save(old, base, edit.text)? is .None } else { v.save(new, base, edit.text)? is .Done { .. } } } catch { why => {
+            let _ = why
+            false
+        } }
+        let path = new.text().to_owned()
+        if done { out.changed.push(path) } else if !out.failed.contains(path) { out.failed.push(path) }
+    }
+    out
 }
 
 /// Renames or moves a note or folder, never over an existing one. Changing only the case of a
 /// name works on a disk that ignores case.
 pub fn Vault.move_item(v: Vault, m: vein.index.Move) needs { std.sys.Fs } fails { Trouble } {
-    let (from, to, home, new_home) = match m {
-        .Note { from, to } => (from.text().to_owned(), to.text().to_owned(), from.folder(), to.folder()),
-        .Folder { from, to } => {
-            if from != to && from.holds(to.text().to_owned()) { fail .Inside { path: from.text().to_owned() } }
-            (from.text().to_owned(), to.text().to_owned(), from.parent(), to.parent())
-        }
-    }
-    v.check_folder(home, false)?
-    v.check_folder(new_home, true)?
-    v.relocate(from, to)?
+    v.check_move(m)?
+    let (from, to) = ends(m)
+    v.check_folder(to.parent(), .Make)?
+    v.relocate(from.text(), to.text())?
 }
 
-priv fn Vault.relocate(v: Vault, from: str, to: str) needs { std.sys.Fs } fails { Trouble } {
-    if from == to { return }
+/// Fails where `move_item` would, as far as looking can tell.
+priv fn Vault.check_move(v: Vault, m: vein.index.Move) needs { std.sys.Fs } fails { Trouble } {
+    let (from, to) = ends(m)
+    let path = from.text()
+    if from is .Folder { path: folder } && from != to && folder.holds(to.text()) { fail .Inside { path } }
+    v.check_folder(from.parent(), .Refuse)?
+    v.check_folder(to.parent(), .Allow)?
+    v.check_writable(from.parent(), path)?
+    v.check_writable(to.parent(), path)?
+    let _ = v.way(path, to.text())?
+}
+
+priv fn ends(m: vein.index.Move) -> (vein.path.Item, vein.path.Item) {
+    match m {
+        .Note { from, to } => (.Note { path: from.clone() }, .Note { path: to.clone() }),
+        .Folder { from, to } => (.Folder { path: from.clone() }, .Folder { path: to.clone() }),
+    }
+}
+
+/// How a file gets from one path to another without replacing anything.
+@derive(Copy, Eq)
+priv enum Way { Stay, Rename, Link }
+
+priv fn Vault.way(v: Vault, from: str, to: str) -> Way needs { std.sys.Fs } fails { Trouble } {
+    if from == to { return .Stay }
     let source = try { std.sys.Fs.lstat(v.absolute(from))? } catch { why => fail failed(from, why) }
     if source.kind is .Symlink { fail .Linked { path: from.clone() } }
     let taken = try { Option.Some(std.sys.Fs.lstat(v.absolute(to))?) } catch { why => {
@@ -246,11 +319,16 @@ priv fn Vault.relocate(v: Vault, from: str, to: str) needs { std.sys.Fs } fails 
         // The same file under another spelling. Two hard links would share an inode but not a name.
         let respelled = there.inode == source.inode && there.dev == source.dev && vein.path.fold(from) == vein.path.fold(to)
         if !respelled { fail .Taken { path: to.clone() } }
-        try { std.sys.Fs.rename(v.absolute(from), v.absolute(to))? } catch { why => fail failed(from, why) }
-        return
+        return .Rename
     }
-    if source.kind is .Dir {
-        // Renaming a folder can only ever replace an empty folder, so losing a race costs nothing.
+    // Renaming a folder can only ever replace an empty folder, so losing a race costs nothing.
+    if source.kind is .Dir { .Rename } else { .Link }
+}
+
+priv fn Vault.relocate(v: Vault, from: str, to: str) needs { std.sys.Fs } fails { Trouble } {
+    let way = v.way(from, to)?
+    if way is .Stay { return }
+    if way is .Rename {
         try { std.sys.Fs.rename(v.absolute(from), v.absolute(to))? } catch { why => fail failed(from, why) }
         return
     }
@@ -264,10 +342,10 @@ priv fn Vault.relocate(v: Vault, from: str, to: str) needs { std.sys.Fs } fails 
     try { std.sys.Fs.remove(v.absolute(from))? } catch { why => fail failed(from, why) }
 }
 
-/// Moves `item` into `.trash`, under a name nothing there has.
-pub fn Vault.trash(v: Vault, item: vein.path.Item) needs { std.sys.Fs } fails { Trouble } {
+/// Moves `item` into `.trash`, under a name nothing there has. Gives its path there.
+pub fn Vault.trash(v: Vault, item: vein.path.Item) -> str needs { std.sys.Fs } fails { Trouble } {
     let path = item.text()
-    v.check_folder(item.parent(), false)?
+    v.check_folder(item.parent(), .Refuse)?
     let bin = v.absolute(".trash")
     let kind = try { std.sys.Fs.lstat(bin)?.kind } catch { why => {
         if why.kind != .NotFound { fail failed(".trash", why) }
@@ -279,9 +357,9 @@ pub fn Vault.trash(v: Vault, item: vein.path.Item) needs { std.sys.Fs } fails { 
     let stem = if vein.path.is_note_name(name) { name.len - 3 } else { name.len }
     let free = name.clone()
     let copy: u64 = 1
-    while true {
+    loop {
         let done = try { v.relocate(path, ".trash/$free")?; true } catch { Trouble.Taken { .. } => false, _ => ? }
-        if done { return }
+        if done { return ".trash/$free" }
         copy += 1
         free = "${name[0..stem]} $copy${name[stem..name.len]}"
     }
