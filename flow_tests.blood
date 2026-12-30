@@ -1,0 +1,19 @@
+namespace vein.flow
+
+priv fn run(text: str, bold: bool = false) -> vein.page.Run { vein.page.Run { text: text.clone(), look: vein.page.Look { bold } } }
+
+/// Lines as text, with runs parted by `|`. Bold characters are twice as wide.
+priv fn shown(runs: Vec<vein.page.Run>, width: f32) -> Vec<str> {
+    [std.text.join([r.text.clone() for r in line], "|") for line in lines(runs, width, { s, look => if look.bold { 20.0 } else { 10.0 } })]
+}
+
+test "styled text wraps at spaces, across runs, and keeps words made of several runs whole" {
+    assert shown([run("one two three")], 80.0) == ["one two", "three"]
+    assert shown([run("an "), run("un", true), run("likely word")], 100.0) == ["an", "un|likely", "word"]
+    assert shown([run("an "), run("un", true), run("likely word")], 130.0) == ["an |un|likely", "word"]
+    assert shown([run("an "), run("un", true), run("likely word")], 90.0) == ["an", "un|likel", "y word"]
+    assert shown([run("abcdefgh")], 30.0) == ["abc", "def", "gh"]
+    assert shown([run("one\ntwo")], 500.0) == ["one", "two"]
+    assert shown([run("well-known")], 60.0) == ["well-", "known"]
+    assert shown([], 60.0) == [""]
+}

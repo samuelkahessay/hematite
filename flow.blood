@@ -1,0 +1,91 @@
+/// Breaks styled text into lines. Pure: the caller supplies how wide each character is.
+namespace vein.flow
+
+/// Space on each side of a run that is drawn in a box of its own.
+pub const CHIP_PAD: f32 = 4.0
+
+priv struct Piece {
+    run: u64
+    start: u64
+    end: u64
+    width: f32
+}
+
+/// Splits `runs` into lines no wider than `width`, after a space or hyphen where it can.
+/// A "\n" in the text always starts a new line. Spaces at the end of a line are dropped.
+/// `advance` gives the width of one character in the run's look.
+pub fn lines(runs: Vec<vein.page.Run>, width: f32, advance: (view str, vein.page.Look) -> f32) -> Vec<Vec<vein.page.Run>> {
+    let out: Vec<Vec<vein.page.Run>> = []
+    let line: Vec<Piece> = []
+    let used: f32 = 0.0
+    // How many pieces of the line come before the last place it may break.
+    let safe: u64 = 0
+    for r in 0..runs.len() {
+        let text = runs[r].text.clone()
+        let chip: f32 = if runs[r].look.ink is .Text { 0.0 } else { CHIP_PAD }
+        let at: u64 = 0
+        while at < text.len {
+            let next = vein.editor.cluster_end(text, at)
+            if text.byte(at) == '\n' {
+                out.push(joined(runs, line, line.len()))
+                line.clear()
+                used = 0.0
+                safe = 0
+                at = next
+                continue
+            }
+            let edge = (if at == 0 { chip } else { 0.0 }) + (if next == text.len { chip } else { 0.0 })
+            let piece = Piece { run: r, start: at, end: next, width: advance(text[at..next], runs[r].look) + edge }
+            let space = text.byte(at) == ' '
+            if used + piece.width > width && !line.is_empty() && !space {
+                let cut = if safe > 0 { safe } else { line.len() }
+                out.push(joined(runs, line, cut))
+                line = [Piece { run: line[i].run, start: line[i].start, end: line[i].end, width: line[i].width } for i in cut..line.len()]
+                used = 0.0
+                for p in line { used += p.width }
+                safe = 0
+            }
+            used += piece.width
+            line.push(piece)
+            if space || text.byte(at) == '-' || std.text.grapheme_width(text[at..next]) == 2 { safe = line.len() }
+            at = next
+        }
+    }
+    out.push(joined(runs, line, line.len()))
+    out
+}
+
+/// The first `count` pieces of `line` as runs again, without trailing spaces.
+priv fn joined(runs: Vec<vein.page.Run>, line: Vec<Piece>, count: u64) -> Vec<vein.page.Run> {
+    let end = count
+    while end > 0 && runs[line[end - 1].run].text.byte(line[end - 1].start) == ' ' { end -= 1 }
+    let out: Vec<vein.page.Run> = []
+    let i: u64 = 0
+    while i < end {
+        let first = i
+        while i < end && line[i].run == line[first].run { i += 1 }
+        let run = runs[line[first].run].clone()
+        run.text = run.text[line[first].start..line[i - 1].end].clone()
+        out.push(run)
+    }
+    out
+}
+
+/// How wide `runs` are on one line, or on the widest of their lines.
+pub fn width(runs: Vec<vein.page.Run>, advance: (view str, vein.page.Look) -> f32) -> f32 {
+    let widest: f32 = 0.0
+    for line in lines(runs, 1.0e9, advance) {
+        let w: f32 = 0.0
+        for run in line {
+            if !(run.look.ink is .Text) { w += 2.0 * CHIP_PAD }
+            let at: u64 = 0
+            while at < run.text.len {
+                let next = vein.editor.cluster_end(run.text, at)
+                w += advance(run.text[at..next], run.look)
+                at = next
+            }
+        }
+        widest = std.f32.max(widest, w)
+    }
+    widest
+}
