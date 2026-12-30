@@ -1,0 +1,25 @@
+/// Measures the graph on a synthetic vault: `blood build vein.bench.main -o /tmp/vein-bench`.
+namespace vein.bench
+
+/// `n` notes: each links to an earlier one, every fifth also to a hub, every seventh to a missing note.
+pub fn sample(n: u64) -> vein.index.Index fails { vein.path.PathRefused } {
+    let notes: Vec<vein.index.Note> = []
+    for i in 0..n {
+        let text = "[[Note ${i / 3}]]"
+        if i % 5 == 0 { text.push(" [[Note 0]]") }
+        if i % 7 == 0 { text.push(" [[Missing ${i % 21}]]") }
+        notes.push(vein.index.Note.new(vein.path.NotePath.parse("area ${i % 9}/Note $i.md")?, .Some(text)))
+    }
+    vein.index.Index.new(notes, [])
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Clock } fails { vein.path.PathRefused, std.sys.IoError } {
+    for n in [600u64, 2000, 5000] {
+        let g = vein.graph.Graph.whole(sample(n)?)
+        let steps: u64 = if n == 600 { 1000 } else { 40 }
+        let start = std.sys.Clock.now()
+        let ran = if n == 600 { g.settle() } else { for _ in 0..steps { g.step() }; steps }
+        let took = std.sys.Clock.now() - start
+        std.sys.Stdio.write_out("$n notes, ${g.nodes.len()} nodes, ${g.edges.len()} edges: $ran steps, ${took / ran / 1000} us per step\n")?
+    }
+}

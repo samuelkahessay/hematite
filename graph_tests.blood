@@ -5,18 +5,6 @@ priv fn index_of(files: Vec<(str, str)>) -> vein.index.Index fails { vein.path.P
     vein.index.Index.new(notes, [])
 }
 
-/// `n` notes: each links to an earlier one, every fifth also to a hub, every seventh to a missing note.
-pub fn sample(n: u64) -> vein.index.Index fails { vein.path.PathRefused } {
-    let files: Vec<(str, str)> = []
-    for i in 0..n {
-        let text = "[[Note ${i / 3}]]"
-        if i % 5 == 0 { text.push(" [[Note 0]]") }
-        if i % 7 == 0 { text.push(" [[Missing ${i % 21}]]") }
-        files.push(("area ${i % 9}/Note $i.md", text))
-    }
-    index_of(files)?
-}
-
 test "nodes are notes plus each missing note once, sized by their links" {
     let g = Graph.whole(index_of([
         ("a.md", "[[b]] [[B|again]] [[Ghost]] [[a]]"), ("b.md", "[[a]] [[ghost]] [g](Ghost.md)"), ("alone.md", ""),
@@ -28,8 +16,8 @@ test "nodes are notes plus each missing note once, sized by their links" {
 }
 
 test "the layout is the same every time and comes to rest" {
-    let a = Graph.whole(sample(120)?)
-    let b = Graph.whole(sample(120)?)
+    let a = Graph.whole(vein.bench.sample(120)?)
+    let b = Graph.whole(vein.bench.sample(120)?)
     let steps = a.settle()
     assert steps > 50 && steps < 600
     assert !a.is_moving()
@@ -42,7 +30,7 @@ test "the layout is the same every time and comes to rest" {
 }
 
 test "linked notes end up closer than unlinked ones, and none overlap" {
-    let g = Graph.whole(sample(120)?)
+    let g = Graph.whole(vein.bench.sample(120)?)
     let _ = g.settle()
     let linked: f32 = 0.0
     for e in g.edges { linked += distance(g, e.a, e.b) / g.edges.len().to_f32() }
@@ -110,7 +98,7 @@ test "zooming keeps the point under the cursor" {
 }
 
 test "fit shows every node and hit finds the one under the pointer" {
-    let g = Graph.whole(sample(600)?)
+    let g = Graph.whole(vein.bench.sample(600)?)
     let _ = g.settle()
     let size = Size { w: 900.0, h: 700.0 }
     let c = Camera.fit(g, size)
