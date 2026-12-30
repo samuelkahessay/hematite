@@ -263,7 +263,7 @@ pub fn parse(source: str, ix: vein.index.Index, from: vein.path.NotePath) -> Vec
     if vein.links.frontmatter(source) is .Some(front) {
         start = front.end
         let body = std.text.trim_end(front.body.of(source))
-        if body.len > 0 { out.push(Block { content: .Properties { runs: literal(body, Look { ink: .Code }, ix, from) } }) }
+        if body.len > 0 { out.push(Block { content: .Properties { runs: literal(body, Look {}, ix, from) } }) }
     }
     let leads: Vec<Lead> = []
     let marker: Option<Marker> = .None

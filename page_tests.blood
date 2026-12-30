@@ -74,7 +74,7 @@ test "blocks" {
 }
 
 test "frontmatter is shown as properties, never as a rule or heading" {
-    assert shown("---\ntitle: A\nup: \"[[Note]]\"\n---\n# T")? == "PROPS {c:title: A\nup: \"}{c→Note.md:[[Note]]}{c:\"}\nH1 T"
+    assert shown("---\ntitle: A\nup: \"[[Note]]\"\n---\n# T")? == "PROPS title: A\nup: \"{→Note.md:[[Note]]}\"\nH1 T"
     assert shown("---\n---\nx")? == "x"
 }
 

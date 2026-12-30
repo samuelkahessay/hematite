@@ -17,6 +17,8 @@ pub struct Editor {
     pub goal: Option<f32> = .None
     /// Text an input method is still composing. It is shown at the caret but is not in the text.
     pub composing: str = ""
+    /// Whether the pointer is down and selecting.
+    priv dragging: bool = false
     priv burst: Option<Burst> = .None
 }
 
@@ -43,6 +45,10 @@ pub enum Op {
     /// Puts the caret at `to`, stretching the selection when `extend`.
     Go { to: u64, extend: bool, goal: Option<f32> }
     Select { anchor: u64, caret: u64 }
+    Press { to: u64, extend: bool }
+    /// The pointer moved to `to`. It selects only while pressed.
+    Drag { to: u64 }
+    Release
     Compose { text: str }
     Undo
     Redo
@@ -58,6 +64,8 @@ pub fn Editor.text(e: Editor) -> view str { e.doc.text() }
 
 /// Changes whenever the text does.
 pub fn Editor.rev(e: Editor) -> u64 { e.doc.rev() }
+
+pub fn Editor.is_dragging(e: Editor) -> bool { e.dragging }
 
 pub fn Editor.selected(e: Editor) -> str { e.doc.text()[e.sel.start()..e.sel.end()].clone() }
 
@@ -102,7 +110,7 @@ priv fn Editor.amend(mut e: Editor, start: u64, end: u64, typed: str) {
 /// Applies `op` to a view scrolled to `top`.
 pub fn Editor.apply(mut e: Editor, op: Op, top: f32) {
     e.scroll = top
-    e.follow = !(op is .Scroll)
+    e.follow = !(op is .Scroll | .Release)
     let burst = std.mem.take(mut e.burst)
     let goal = std.mem.take(mut e.goal)
     // A burst only goes on from where it left the caret.
@@ -153,6 +161,13 @@ pub fn Editor.apply(mut e: Editor, op: Op, top: f32) {
             e.burst = .None
             e.sel = ui.doc.Selection { anchor, caret }
         }
+        .Press { to, extend } => {
+            e.burst = .None
+            e.sel = ui.doc.Selection { anchor: if extend { e.sel.anchor } else { to }, caret: to }
+            e.dragging = true
+        }
+        .Drag { to } => e.sel = ui.doc.Selection { anchor: e.sel.anchor, caret: to },
+        .Release => e.dragging = false,
         .Compose { text } => e.composing = text.clone(),
         .Undo | .Redo => {
             e.burst = .None
@@ -295,4 +310,11 @@ pub fn word_around(text: str, at: u64) -> Line {
 /// The scroll offset that keeps a caret spanning `top..bottom` inside a view of `height`.
 pub fn reveal(scroll: f32, top: f32, bottom: f32, height: f32) -> f32 {
     if top < scroll { top } else if bottom > scroll + height { bottom - height } else { scroll }
+}
+
+/// The whole line of the file around `at`, with its line ending.
+pub fn paragraph(text: str, at: u64) -> Line {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    Line { start, end: std.num.min(std.text.find_byte_in(text, at, text.len, '\n') + 1, text.len) }
 }

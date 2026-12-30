@@ -3,6 +3,8 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.27"
     entry: "vein.main"
+    // `watch` reads folder events through libc.
+    ffi: Ffi {}
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.doc", source: .Blood }

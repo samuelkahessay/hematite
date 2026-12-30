@@ -1,0 +1,222 @@
+/// Draws the source editor and turns keys and the pointer into edits.
+namespace vein.view
+
+priv const SOURCE_PT: f32 = 14.0
+priv const SOURCE_LINE: f32 = 23.0
+priv const SOURCE_PAD: f32 = 28.0
+priv const TAB_COLUMNS: f32 = 4.0
+
+/// How wide each character of the text is.
+priv struct Widths {
+    ascii: f32
+    wide: f32
+    emoji: f32
+    /// Characters that share no common width, measured one by one.
+    other: Map<str, f32>
+}
+
+priv fn Widths.new(mut v: ui.View<vein.app.Msg>, text: str) -> Widths {
+    let font = source_font()
+    let w = Widths { ascii: v.measure_text("0", font), wide: v.measure_text("漢", font), emoji: v.measure_text("🙂", font), other: Map.new() }
+    let at: u64 = 0
+    while at < text.len {
+        let next = vein.editor.cluster_end(text, at)
+        if text.byte(at) >= 128 && kind(text[at..next]) is .Other && !w.other.contains_str(text[at..next]) {
+            w.other.insert(text[at..next].clone(), v.measure_text(text[at..next], font))
+        }
+        at = next
+    }
+    w
+}
+
+priv fn Widths.of(w: Widths, s: view str) -> f32 {
+    match kind(s) {
+        .Ascii => w.ascii,
+        .Tab => w.ascii * TAB_COLUMNS,
+        .Wide => if s.byte(0) == 0xf0 { w.emoji } else { w.wide },
+        .Other => w.other.lookup_str(s) ?? w.ascii,
+    }
+}
+
+/// The text as laid out for one frame.
+priv struct Sheet {
+    text: str
+    lines: Vec<vein.editor.Line>
+    widths: Widths
+    /// Where the text column starts.
+    left: f32
+    /// How far the text is scrolled, and the furthest it goes.
+    top: f32
+    most: f32
+    height: f32
+}
+
+priv fn source_font() -> ui.Font { ui.Font.sized(SOURCE_PT, ui.FACE_MONO) }
+
+/// Characters of one kind can be drawn together without drifting from their measured places.
+@derive(Copy, Eq)
+priv enum Kind { Ascii, Tab, Wide, Other }
+
+priv fn kind(s: view str) -> Kind {
+    let b = s.byte(0)
+    if b == '\t' { .Tab } else if b < 128 { .Ascii } else if std.text.grapheme_width(s) == 2 { .Wide } else { .Other }
+}
+
+priv fn Sheet.x_of(s: Sheet, line: u64, at: u64) -> f32 {
+    vein.editor.x_of(s.text, s.lines[line], at, { c => s.widths.of(c) })
+}
+
+priv fn Sheet.at_x(s: Sheet, line: u64, x: f32) -> u64 {
+    vein.editor.at_x(s.text, s.lines[line], x, { c => s.widths.of(c) })
+}
+
+/// Where a line is drawn.
+priv fn Sheet.y_of(s: Sheet, line: u64) -> f32 { SOURCE_PAD + line.to_f32() * SOURCE_LINE - s.top }
+
+/// The editor in a box of `w` by `h` points.
+pub fn source(mut v: ui.View<vein.app.Msg>, e: vein.editor.Editor, w: f32, h: f32) {
+    // Text an input method is still composing is drawn as if it were already typed.
+    let at = e.sel.caret
+    let text = if e.composing.len == 0 { e.text().to_owned() } else { "${e.text()[0..at]}${e.composing}${e.text()[at..e.text().len]}" }
+    let caret = at + e.composing.len
+    let widths = Widths.new(mut v, text)
+    let measure = std.f32.max(std.f32.min(w - 2.0 * SOURCE_PAD, vein.look.MEASURE + 40.0), 80.0)
+    let lines = vein.editor.wrap(text, measure, { c => widths.of(c) })
+    let row = vein.editor.line_of(lines, caret)
+    let full = lines.len().to_f32() * SOURCE_LINE + 2.0 * SOURCE_PAD
+    let most = std.f32.max(full - h, 0.0)
+    let top = std.f32.clamp(e.scroll, 0.0, most)
+    if e.follow {
+        let y = SOURCE_PAD + row.to_f32() * SOURCE_LINE
+        top = std.f32.clamp(vein.editor.reveal(top, y - SOURCE_PAD, y + SOURCE_LINE + SOURCE_PAD, h), 0.0, most)
+    }
+    let s = Sheet { text, lines, widths, left: (w - measure) / 2.0, top, most, height: h }
+    let caret_x = s.x_of(row, caret)
+    let first = (std.f32.max(top - SOURCE_PAD, 0.0) / SOURCE_LINE).to_u64()
+    let last = std.num.min(first + (h / SOURCE_LINE).to_u64() + 3, s.lines.len())
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("editor", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clip }) { mut v =>
+        for i in first..last {
+            if e.composing.len > 0 { s.mark(mut v, i, at, caret, true) } else { s.mark(mut v, i, e.sel.start(), e.sel.end(), false) }
+        }
+        for i in first..last { s.paint_line(mut v, i) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.left + caret_x - 1.0, s.y_of(row) + 2.0, 2.0, SOURCE_LINE - 4.0), fill: vein.look.ACCENT, radius: 1.0 })
+        if most > 0.0 {
+            let bar = std.f32.max(h * h / full, 28.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, top / most * (h - bar - 4.0) + 2.0, 4.0, bar), fill: vein.look.SOFT.with_alpha(0.35), radius: 2.0 })
+        }
+    }
+    v.describe_label("Note text")
+    v.describe(0, e.text().to_owned())
+    v.on_input { move ev => s.reply(e, ev) }
+}
+
+/// Marks the part of `start..end` on line `i`: a selection, or the underline of text being composed.
+priv fn Sheet.mark(s: Sheet, mut v: ui.View<vein.app.Msg>, i: u64, start: u64, end: u64, underline: bool) {
+    let line = s.lines[i]
+    if start == end || end <= line.start || start > line.end { return }
+    let x0 = s.left + s.x_of(i, std.num.max(start, line.start))
+    // A selected line ending shows as a little extra width.
+    let x1 = s.left + s.x_of(i, end) + if end > line.end { 6.0 } else { 0.0 }
+    let y = s.y_of(i)
+    let _ = v.paint_rect(if underline {
+        ui.PaintRect { at: ui.Rect.new(x0, y + SOURCE_LINE - 3.0, x1 - x0, 1.0), fill: vein.look.ACCENT }
+    } else {
+        ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0, SOURCE_LINE), fill: vein.look.ACCENT.with_alpha(0.24), radius: 2.0 }
+    })
+}
+
+/// Draws line `i` as stretches of one kind of character, each at its measured place.
+priv fn Sheet.paint_line(s: Sheet, mut v: ui.View<vein.app.Msg>, i: u64) {
+    let line = s.lines[i]
+    let x = s.left
+    let at = line.start
+    while at < line.end {
+        let from = at
+        let what = kind(s.text[at..vein.editor.cluster_end(s.text, at)])
+        let width: f32 = 0.0
+        while at < line.end {
+            let next = vein.editor.cluster_end(s.text, at)
+            if kind(s.text[at..next]) != what { break }
+            width += s.widths.of(s.text[at..next])
+            at = next
+            if what is .Wide { break }
+        }
+        if what != .Tab {
+            let _ = v.paint_text(s.text[from..at], ui.PaintText { at: ui.Rect.new(x, s.y_of(i), width + 40.0, SOURCE_LINE), color: vein.look.TEXT, font: source_font() })
+        }
+        x += width
+    }
+}
+
+priv fn Sheet.reply(s: Sheet, e: vein.editor.Editor, move ev: ui.InputEvent) -> ui.Reply<vein.app.Msg> {
+    let top = s.top
+    let row = std.f32.clamp((ev.y + top - SOURCE_PAD) / SOURCE_LINE, 0.0, (s.lines.len() - 1).to_f32()).to_u64()
+    let op: vein.editor.Op = match ev.kind {
+        .Down { button: .Left, clicks } => {
+            let spot = std.num.min(s.at_x(row, ev.x - s.left), e.text().len)
+            if clicks == 1 { .Press { to: spot, extend: ev.mods.shift } } else {
+                let around = if clicks == 2 { vein.editor.word_around(s.text, spot) } else { vein.editor.paragraph(s.text, spot) }
+                .Select { anchor: around.start, caret: around.end }
+            }
+        }
+        .Move => {
+            if !e.is_dragging() { return .Pass }
+            .Drag { to: std.num.min(s.at_x(row, ev.x - s.left), e.text().len) }
+        }
+        .Up { .. } | .Cancel => .Release,
+        .Wheel { dy, precise, .. } => return .Send(.Edit { op: .Scroll, top: std.f32.clamp(top + dy * if precise { 1.0 } else { SOURCE_LINE }, 0.0, s.most) }),
+        .Text { text } => .Type { text: text.clone() },
+        .Composing { text, .. } => .Compose { text: text.clone() },
+        .Key { key, .. } => {
+            if key is .Char { ch } && ev.mods == (ui.Mods { cmd: true }) {
+                if ch == 'c' || ch == 'x' { return .Send(.Copy { cut: ch == 'x', top }) }
+                if ch == 'v' { return .Send(.Paste { top }) }
+            }
+            let .Some(op) = s.keyed(e, key, ev.mods) else { return .Pass }
+            op
+        }
+        _ => return .Pass,
+    }
+    .Send(.Edit { op, top })
+}
+
+/// What a key does to the text, or `.None` for keys that belong to the window.
+priv fn Sheet.keyed(s: Sheet, e: vein.editor.Editor, key: ui.KeyIn, mods: ui.Mods) -> Option<vein.editor.Op> {
+    if mods.ctrl { return .None }
+    let at = e.sel.caret
+    let extend = mods.shift
+    let line = s.lines[vein.editor.line_of(s.lines, at)]
+    let page = (s.height / SOURCE_LINE).to_u64()
+    let go = match key {
+        // With text selected, a plain Left or Right goes to that end of it.
+        .Left => if mods.cmd { line.start } else if mods.opt { vein.editor.word_start(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.start() } else { vein.editor.previous(s.text, at) },
+        .Right => if mods.cmd { line.end } else if mods.opt { vein.editor.word_end(s.text, at) } else if !extend && !e.sel.is_empty() { e.sel.end() } else { vein.editor.next(s.text, at) },
+        .Home => line.start,
+        .End => line.end,
+        .Up => return .Some(if mods.cmd { .Go { to: 0, extend, goal: .None } } else { s.climb(e, 1, true, extend) }),
+        .Down => return .Some(if mods.cmd { .Go { to: s.text.len, extend, goal: .None } } else { s.climb(e, 1, false, extend) }),
+        .PageUp => return .Some(s.climb(e, page, true, extend)),
+        .PageDown => return .Some(s.climb(e, page, false, extend)),
+        .Backspace => return .Some(if mods.cmd { .Erase { to: line.start } } else if mods.opt { .Erase { to: vein.editor.word_start(s.text, at) } } else { .Backspace }),
+        .Delete => return .Some(.Erase { to: if mods.opt { vein.editor.word_end(s.text, at) } else { vein.editor.next(s.text, at) } }),
+        .Char { ch: 'a' } => return if mods.cmd { .Some(.Select { anchor: 0, caret: s.text.len }) } else { .None },
+        .Char { ch: 'z' } => return if mods.cmd { .Some(if mods.shift { .Redo } else { .Undo }) } else { .None },
+        .Enter => return if mods.cmd { .None } else { .Some(.Newline) },
+        .Space => return if mods.cmd { .None } else { .Some(.Type { text: " " }) },
+        // Shift+Tab stays the way out for keyboard users.
+        .Tab => return if mods.shift || mods.cmd { .None } else { .Some(.Type { text: "\t" }) },
+        _ => return .None,
+    }
+    .Some(.Go { to: go, extend, goal: .None })
+}
+
+/// Moves the caret `rows` lines up or down, keeping to the column the run of moves began in.
+priv fn Sheet.climb(s: Sheet, e: vein.editor.Editor, rows: u64, up: bool, extend: bool) -> vein.editor.Op {
+    let from = vein.editor.line_of(s.lines, e.sel.caret)
+    let x = e.goal ?? s.x_of(from, e.sel.caret)
+    if up && from == 0 { return .Go { to: 0, extend, goal: .None } }
+    if !up && from + 1 == s.lines.len() { return .Go { to: s.text.len, extend, goal: .None } }
+    let to = if up { from.saturating_sub(rows) } else { std.num.min(from + rows, s.lines.len() - 1) }
+    .Go { to: s.at_x(to, x), extend, goal: .Some(x) }
+}

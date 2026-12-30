@@ -1,0 +1,113 @@
+/// Draws a graph and turns the pointer into graph actions.
+namespace vein.view
+
+priv const DIMMED: f32 = 0.16
+priv const LABEL_W: f32 = 190.0
+priv const LABEL_MAX: u64 = 30
+
+/// The graph in a box of `size`. `current` is the open note's node.
+pub fn graph(mut v: ui.View<vein.app.Msg>, key: str, name: str, which: vein.app.Which, pane: vein.graph.Pane, current: Option<u64>, size: vein.graph.Size) {
+    let g = pane.graph
+    let camera = pane.view(size)
+    let near = if pane.hover is .Some(node) && node < g.nodes.len() { g.neighbours(node) } else { [] }
+    if pane.hover is .Some(node) && node < near.len() { near[node] = true }
+    let at = [camera.to_view(size, vein.graph.Point { x: g.x[i], y: g.y[i] }) for i in 0..g.nodes.len()]
+    let clip = v.style(ui.Style { clip_children: true })
+    let whole = ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: clip }
+    v.stack(key, whole) { mut v =>
+        v.stack("edges", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.tris(edge_tris(g, at, pane.hover, camera.zoom))
+        }
+        v.stack("nodes", ui.Box.fill()) { mut v =>
+            v.decorative()
+            for i in 0..g.nodes.len() {
+                let lit = near.is_empty() || near[i]
+                let r = camera.dot(g.nodes[i].degree)
+                let _ = v.paint_rect(node_mark(g.nodes[i], at[i], r, current == .Some(i), pane.hover == .Some(i), if lit { 1.0 } else { DIMMED }))
+            }
+        }
+        v.stack("labels", ui.Box.fill()) { mut v =>
+            v.decorative()
+            for i in 0..g.nodes.len() {
+                let strong = current == .Some(i) || pane.hover == .Some(i)
+                let shown = if near.is_empty() { if strong { 1.0 } else { label_alpha(camera.zoom, g.nodes[i].degree, g.nodes.len()) } } else if near[i] { 1.0 } else { 0.0 }
+                if shown < 0.05 || at[i].x < 0.0 || at[i].y < 0.0 || at[i].x > size.w || at[i].y > size.h { continue }
+                let font = ui.Font.sized(11.0, if strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                font.align = .Center
+                let ink = if g.nodes[i].missing { vein.look.MISSING } else if strong { vein.look.TEXT } else { vein.look.SOFT }
+                let below = at[i].y + camera.dot(g.nodes[i].degree) + 3.0
+                let _ = v.paint_text(short(g.nodes[i].title), ui.PaintText { at: ui.Rect.new(at[i].x - LABEL_W / 2.0, below, LABEL_W, 16.0), color: ink.with_alpha(shown), font })
+            }
+        }
+    }
+    v.describe_label("$name, ${g.nodes.len()} notes and ${g.edges.len()} links")
+    v.on_input { move e =>
+        let room = vein.graph.Size { w: e.rect.w, h: e.rect.h }
+        let here = vein.graph.Point { x: e.x, y: e.y }
+        let act: vein.graph.Act = match e.kind {
+            .Down { button: .Left, .. } => .Press { at: here },
+            .Move => {
+                // Moving over empty space changes nothing worth drawing again.
+                if !pane.is_grabbed() && g.hit(camera, room, here) == pane.hover { return .Take }
+                .Point { at: here }
+            }
+            .Up { button: .Left } => .Release,
+            .Cancel => .Release,
+            .Leave => .Leave,
+            .Wheel { dx, dy, precise } => if e.mods.shift { .Pan { dx: -dx - dy, dy: 0.0 } } else { .Zoom { at: here, factor: std.f32.exp(-dy * if precise { 0.006 } else { 0.03 }) } }
+            _ => return .Pass,
+        }
+        .Send(.Graph { which, size: room, act })
+    }
+}
+
+/// One thin quad per edge, as two triangles.
+priv fn edge_tris(g: vein.graph.Graph, at: Vec<vein.graph.Point>, hover: Option<u64>, zoom: f32) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = Vec.with_capacity(g.edges.len() * 2)
+    let half = std.f32.clamp(0.55 * std.f32.sqrt(zoom), 0.4, 1.0)
+    for edge in g.edges {
+        let (a, b) = (at[edge.a], at[edge.b])
+        let lit = hover is .Some(node) && (edge.a == node || edge.b == node)
+        let ink = if lit { vein.look.ACCENT } else { vein.look.SOFT }
+        let alpha: f32 = if lit { 0.85 } else if hover is .None { 0.32 } else { 0.10 }
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let length = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+        let (nx, ny) = (-dy / length * half, dx / length * half)
+        // The two triangles share a side, which must not be smoothed or it would show.
+        out.push(ui.engine.tri_solid(a.x + nx, a.y + ny, b.x + nx, b.y + ny, b.x - nx, b.y - ny, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+        out.push(ui.engine.tri_solid(a.x + nx, a.y + ny, b.x - nx, b.y - ny, a.x - nx, a.y - ny, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+    }
+    out
+}
+
+/// A note is a filled dot. A missing note is a hollow ring.
+priv fn node_mark(node: vein.graph.Node, at: vein.graph.Point, r: f32, current: bool, hovered: bool, alpha: f32) -> ui.PaintRect {
+    let grown = if hovered { r + 1.5 } else { r }
+    let ink = if node.missing { vein.look.MISSING } else if current || hovered { vein.look.ACCENT } else { NODE }
+    ui.PaintRect {
+        at: ui.Rect.new(at.x - grown, at.y - grown, grown * 2.0, grown * 2.0)
+        fill: if node.missing { vein.look.GROUND.with_alpha(alpha) } else { ink.with_alpha(alpha) }
+        radius: grown
+        border_w: if node.missing { std.f32.clamp(grown * 0.35, 1.0, 2.0) } else { 0.0 }
+        border_color: ink.with_alpha(alpha)
+    }
+}
+
+priv const NODE: ui.Color = ui.Color.from_rgb(0xa9b8b0, 1.0)
+
+/// Labels fade in with zoom, well-linked notes first. A small graph shows them sooner.
+priv fn label_alpha(zoom: f32, degree: u64, count: u64) -> f32 {
+    let crowd = std.f32.clamp(count.to_f32() / 60.0, 0.35, 1.6)
+    std.f32.clamp((zoom * (1.0 + 0.09 * degree.to_f32()) - crowd) * 3.0, 0.0, 1.0)
+}
+
+priv fn short(title: str) -> str {
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < title.len && count < LABEL_MAX {
+        end = std.text.next_grapheme(title, end)
+        count += 1
+    }
+    if end < title.len { "${title[0..end]}…" } else { title.clone() }
+}

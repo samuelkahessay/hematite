@@ -345,6 +345,8 @@ pub fn Pane.empty() -> Pane { Pane { graph: Graph.empty() } }
 
 pub fn Pane.view(p: Pane, size: Size) -> Camera { p.camera ?? Camera.fit(p.graph, size) }
 
+pub fn Pane.is_grabbed(p: Pane) -> bool { p.grab is .Some(_) }
+
 /// Shows `next` in place of the current graph, keeping shared nodes where they are.
 pub fn Pane.show(mut p: Pane, move next: Graph) {
     next.carry(p.graph)

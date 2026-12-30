@@ -31,6 +31,8 @@ pub struct Doc {
 /// A question the user is answering.
 @derive(Eq, Show)
 pub enum Ask {
+    /// What to do with `item`, asked beside the point the user clicked.
+    Choose { item: vein.path.Item, x: f32, y: f32 }
     NewNote { folder: vein.path.FolderPath }
     NewFolder { folder: vein.path.FolderPath }
     Rename { item: vein.path.Item }
@@ -110,6 +112,11 @@ pub enum Msg {
     Answer { folder: Option<vein.path.FolderPath> }
     Cancel
     Dismiss
+    /// Takes down the notice saying `text`, if it is still up.
+    Expire { text: str }
+    /// Clipboard work, which `main` does: only it can reach the window.
+    Copy { cut: bool, top: f32 }
+    Paste { top: f32 }
     Tick
     Graph { which: Which, size: vein.graph.Size, act: vein.graph.Act }
     Quit
@@ -140,6 +147,11 @@ pub fn State.sync(s: State) -> Sync {
 
 /// Whether the text here holds edits its file does not.
 pub fn State.has_edits(s: State) -> bool { s.doc is .Some(doc) && doc.editor.text() != doc.base }
+
+/// Where a new note goes: beside the open one.
+pub fn State.here(s: State) -> vein.path.FolderPath {
+    if s.doc is .Some(doc) { doc.path.folder() } else { vein.path.FolderPath.root() }
+}
 
 pub fn State.is_moving(s: State) -> bool {
     match s.screen {
@@ -342,6 +354,7 @@ priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<vein.path.Fold
     let .Some(vault) = s.vault.clone() else { return }
     let name = std.text.trim(prompt.name).clone()
     match prompt.ask {
+        .Choose { .. } => {}
         .NewNote { folder } => {
             let path = try { folder.note(name)? } catch { why => fail Refused { why: why.message() } }
             try { s.create(path)? } catch { why => fail Refused { why: why.message() } }
@@ -377,10 +390,17 @@ priv fn placed(item: vein.path.Item, folder: vein.path.FolderPath, name: str) ->
     }
 }
 
-pub fn editor_id() -> ui.Id { ui.key("editor") }
-pub fn prompt_id() -> ui.Id { ui.key("prompt-name") }
+/// Where the view puts the two places that take typing.
+pub fn editor_id() -> ui.Id { ui.key("root").child("body").child("middle").child("editor") }
+pub fn prompt_id() -> ui.Id { ui.key("root").child("prompt").child("frame").child("card").child("name") }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    let before = s.notice.clone()
+    s.receive(msg, mut cmds)
+    if s.notice is .Some(n) && n.tone is .Info && s.notice != before { cmds.after(std.time.seconds(6), .Expire { text: n.text.clone() }) }
+}
+
+priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
     match msg {
         .PickFolder => {
             let options = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }
@@ -453,6 +473,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         }
         .Cancel => s.prompt = .None,
         .Dismiss => s.notice = .None,
+        .Expire { text } => if s.notice is .Some(n) && n.text == text { s.notice = .None }
+        .Copy { .. } | .Paste { .. } => {}
         .Tick => match s.screen {
             .Graph => s.whole.graph.step(),
             .Note => s.near.graph.step(),

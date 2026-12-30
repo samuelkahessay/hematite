@@ -1,0 +1,77 @@
+/// Runs the app in a native window and watches the vault for outside changes.
+namespace vein.window
+
+/// How often an idle window looks for outside changes.
+priv const LOOK_MS: u64 = 300
+/// One layout step per frame.
+priv const TICK_MS: i64 = 16
+
+/// Whether anything the open vault shows changed since the last look.
+priv fn changed(mut eyes: watch.Watch, vault: vein.vault.Vault) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let events: Vec<watch.Event> = []
+    let missed: Vec<watch.Overflow> = []
+    // Losing track of changes is a reason to look at everything again.
+    let _ = try { eyes.next_batch(mut events, 0)? } catch { std.sys.IoError { .. } => return true }
+    if eyes.take_overflow(mut missed) > 0 { return true }
+    for event in events { if vault.inside(event.path) is .Some(path) && !is_hidden(path) { return true } }
+    false
+}
+
+priv fn is_hidden(path: str) -> bool { std.text.starts_with(path, ".") || std.text.contains(path, "/.") }
+
+/// macOS hides its system font's italics from apps that ask by name, so these are the nearest match.
+pub fn fonts(mut r: ui.app.Runner<ui.app.Main, vein.app.Msg>) needs { ui.WindowHost } {
+    r.font(vein.look.ITALIC, "HelveticaNeue-Italic")
+    r.font(vein.look.BOLD_ITALIC, "HelveticaNeue-BoldItalic")
+}
+
+pub fn shell(s: vein.app.State, mut sh: ui.app.Shell<ui.app.Main, vein.app.Msg>, size: ui.Size) {
+    let title = if s.vault is .Some(vault) { if s.doc is .Some(doc) { "${doc.path.title()} — ${vault.name()}" } else { vault.name().to_owned() } } else { "vein" }
+    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 640.0, h: 420.0 }), close: .Ask } })
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.is_moving() { sh.every("tick", std.time.millis(TICK_MS), .Tick) }
+}
+
+/// Applies `msg`, doing the clipboard's part here because it needs the window.
+pub fn update(mut s: vein.app.State, move msg: vein.app.Msg, mut cmds: ui.Cmds<vein.app.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+    match msg {
+        .Copy { cut, top } => if s.doc is .Some(doc) {
+            let text = doc.editor.selected()
+            if text.len == 0 || !ui.engine.host_clipboard_write(host, text) || !cut { return }
+            vein.app.update(mut s, .Edit { op: .Insert { text: "" }, top }, mut cmds)
+        }
+        .Paste { top } => if ui.engine.host_clipboard_read(host) is .Some(text) { vein.app.update(mut s, .Edit { op: .Insert { text }, top }, mut cmds) }
+        _ => vein.app.update(mut s, msg, mut cmds),
+    }
+}
+
+pub fn run(folder: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let s = vein.app.State.new()
+    if folder is .Some(path) { s.open_vault(path) }
+    let eyes = watch.Watch.open(watch.Config.new())?
+    defer watch.Watch.close(move eyes)
+    let watched = ""
+    let r = ui.app.Runner.open<ui.app.Main, vein.app.Msg>()
+    defer r.close()
+    fonts(mut r)
+    r.set_idle_wait_ms(LOOK_MS)
+    loop {
+        let host = r.window_handle(ui.app.MAIN)
+        let going = r.next(
+            mut s,
+            { s, mut sh => shell(s, mut sh, ui.Size { w: 1200.0, h: 780.0 }) },
+            { _, s, mut v => vein.view.draw(s, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) },
+        )
+        if !going { break }
+        let .Some(vault) = s.vault.clone() else { continue }
+        if vault.root() != watched {
+            // Folders of vaults opened earlier stay watched, and their events are ignored.
+            watched = vault.root().to_owned()
+            let _ = eyes.attach(watched)
+        }
+        if changed(mut eyes, vault) { let _ = r.send(mut s, ui.app.MAIN, .DiskChanged, { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) }) }
+    }
+    0
+}

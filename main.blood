@@ -34,7 +34,7 @@ priv fn print_graph(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { vei
     std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
     match parse_args(args) {
@@ -50,6 +50,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 1
             }
         },
-        .Open { .. } => 0,
+        .Open { folder } => provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            try { vein.window.run(folder)? } catch { why => {
+                std.sys.Stdio.eprintln("vein: can't watch for changes: ${why.kind}")
+                1
+            } }
+        }
     }
 }
