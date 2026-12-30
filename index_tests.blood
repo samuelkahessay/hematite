@@ -186,6 +186,7 @@ test "every planned link leads to the moved note, for awkward names" {
 }
 
 /// A small repeatable source of choices.
+@derive(Copy)
 priv struct Dice { state: u64 }
 priv fn Dice.pick(mut d: Dice, n: u64) -> u64 {
     d.state = (d.state * 48_271) % 2_147_483_647

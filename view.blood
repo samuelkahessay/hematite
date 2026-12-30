@@ -33,6 +33,23 @@ priv fn styled(mut v: ui.View<vein.app.Msg>, key: str, text: str, color: ui.Colo
     v.text(key, text, v.style(vein.look.label(color, size, face)))
 }
 
+/// Text on one line, cut to `width` points with a "…" when it is longer.
+priv fn one_line(mut v: ui.View<vein.app.Msg>, key: str, text: str, width: f32, color: ui.Color, face: u8 = ui.FACE_REGULAR) {
+    styled(mut v, key, fitted(mut v, text, width, ui.Font.sized(13.0, face)), color, 13.0, face)
+}
+
+priv fn fitted(mut v: ui.View<vein.app.Msg>, text: str, width: f32, font: ui.Font) -> str {
+    if v.measure_text(text, font) <= width { return text.clone() }
+    // The first `fits` bytes and a "…" fit. The first `over` bytes do not.
+    let fits: u64 = 0
+    let over = text.len
+    while over - fits > 1 {
+        let half = (fits + over) / 2
+        if v.measure_text("${text[0..text.floor_char_boundary(half)]}…", font) <= width { fits = half } else { over = half }
+    }
+    "${text[0..text.floor_char_boundary(fits)]}…"
+}
+
 /// A button. The main one of a group stands out.
 priv fn button(mut v: ui.View<vein.app.Msg>, key: str, label: str, main: bool, move msg: vein.app.Msg) {
     let style = ui.Style {
@@ -71,7 +88,8 @@ priv fn sidebar(mut v: ui.View<vein.app.Msg>, s: vein.app.State, name: str) {
     let side = v.style(ui.Style { bg: .Some(vein.look.SIDE) })
     v.col("sidebar", ui.Box { w: .Fixed { pt: vein.look.SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
-            v.text_box("vault", name, .Fill, .Hug, v.style(vein.look.label(vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD)))
+            one_line(mut v, "vault", name, vein.look.SIDEBAR_W - 88.0, vein.look.TEXT, ui.FACE_SEMIBOLD)
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             icon_button(mut v, "note", "New note", "square.and.pencil", false, .Ask { ask: .NewNote { folder: s.here() } })
             icon_button(mut v, "folder", "New folder", "folder.badge.plus", false, .Ask { ask: .NewFolder { folder: s.here() } })
         }
@@ -105,7 +123,8 @@ priv fn tree_row(mut v: ui.View<vein.app.Msg>, i: u64, row: vein.tree.Row, open:
             }
         }
         let ink = if here || row.item is .Folder { .. } { vein.look.TEXT } else { vein.look.SOFT }
-        v.text_box("name", row.item.title(), .Fill, .Hug, v.style(vein.look.label(ink, 13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })))
+        let room = std.f32.max(vein.look.SIDEBAR_W - 48.0 - pad.left, 40.0)
+        one_line(mut v, "name", row.item.title(), room, ink, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
     }
     v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
         if !(e.kind is .Down { button: .Right, .. }) { return .Pass }
@@ -175,13 +194,16 @@ priv fn hint(mut v: ui.View<vein.app.Msg>, text: str) {
 }
 
 priv fn header(mut v: ui.View<vein.app.Msg>, s: vein.app.State, w: f32) {
-    let line = v.style(ui.Style {})
-    v.row("header", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 4.0, style: line, pad: ui.Insets { left: 20.0, right: 12.0 } }) { mut v =>
+    v.row("header", ui.Box { h: .Fixed { pt: vein.look.HEADER_H }, align: .Center, gap: 4.0, pad: ui.Insets { left: 20.0, right: 12.0 } }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
             if s.screen is .Graph { styled(mut v, "name", "Graph", vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD) }
             else if s.doc is .Some(doc) {
-                if !doc.path.folder().is_root() { styled(mut v, "folder", "${std.text.replace(doc.path.folder().text().to_owned(), "/", " / ")} /", vein.look.SOFT) }
-                styled(mut v, "name", doc.path.title().to_owned(), vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD)
+                // The name takes what it needs, and the folders share what is left.
+                let room = w - 200.0
+                let title = fitted(mut v, doc.path.title().to_owned(), room, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
+                let left = room - v.measure_text(title, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
+                if !doc.path.folder().is_root() && left > 40.0 { one_line(mut v, "folder", "${std.text.replace(doc.path.folder().text().to_owned(), "/", " / ")} /", left, vein.look.SOFT) }
+                styled(mut v, "name", title, vein.look.TEXT, 13.0, ui.FACE_SEMIBOLD)
                 v.describe_heading()
                 if s.sync() is .Unsaved { styled(mut v, "sync", "Editing", vein.look.SOFT, 12.0) }
             }
@@ -270,7 +292,7 @@ priv fn question(mut v: ui.View<vein.app.Msg>, s: vein.app.State, prompt: vein.a
         if prompt.ask is .Choose { item, x, y } { return actions(mut v, item, x, y) }
         if !(prompt.ask is .Move { .. }) { v.key(.Enter, ui.Mods {}, .Answer { folder: .None }) }
         v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 120.0 } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: v.style(card_style()), pad: ui.Insets.all(18.0) }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: CARD_W }, gap: 12.0, style: v.style(card_style()), pad: ui.Insets.all(18.0) }) { mut v =>
                 let (title, yes) = wording(prompt.ask)
                 v.describe_dialog()
                 v.describe_label(title)
@@ -292,6 +314,8 @@ priv fn question(mut v: ui.View<vein.app.Msg>, s: vein.app.State, prompt: vein.a
         }
     }
 }
+
+priv const CARD_W: f32 = 400.0
 
 priv fn card_style() -> ui.Style {
     ui.Style { bg: .Some(vein.look.SIDE), radius: 10.0, border: .Some(vein.look.LINE), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }
@@ -320,14 +344,15 @@ priv fn places(mut v: ui.View<vein.app.Msg>, folders: Vec<vein.path.FolderPath>,
                 let _ = why
                 vein.path.FolderPath.root()
             } }
-            menu_row(mut v, "$i", if folder.is_root() { "Top of the vault" } else { names[i] }, vein.look.TEXT, .Answer { folder: .Some(folder) })
+            menu_row(mut v, "$i", if folder.is_root() { "Top of the vault" } else { names[i] }, CARD_W - 36.0, vein.look.TEXT, .Answer { folder: .Some(folder) })
         }
     }
 }
 
-priv fn menu_row(mut v: ui.View<vein.app.Msg>, key: str, label: str, color: ui.Color, move msg: vein.app.Msg) {
+priv fn menu_row(mut v: ui.View<vein.app.Msg>, key: str, label: str, width: f32, color: ui.Color, move msg: vein.app.Msg) {
     let style = ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(color), bg: .Some(ui.Color.clear()), hover_bg: .Some(vein.look.RAISED), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) }
-    v.button_box(key, label, .Fill, .Fixed { pt: 28.0 }, v.style(style), msg)
+    v.button_box(key, fitted(mut v, label, width - 20.0, style.font), .Fill, .Fixed { pt: 28.0 }, v.style(style), msg)
+    v.describe_label(label)
 }
 
 priv const MENU_W: f32 = 190.0
@@ -341,12 +366,12 @@ priv fn actions(mut v: ui.View<vein.app.Msg>, item: vein.path.Item, x: f32, y: f
             v.describe_dialog()
             v.describe_label("Actions for ${item.title()}")
             if item is .Folder { path } {
-                menu_row(mut v, "note", "New note here", vein.look.TEXT, .Ask { ask: .NewNote { folder: path.clone() } })
-                menu_row(mut v, "folder", "New folder here", vein.look.TEXT, .Ask { ask: .NewFolder { folder: path.clone() } })
+                menu_row(mut v, "note", "New note here", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .NewNote { folder: path.clone() } })
+                menu_row(mut v, "folder", "New folder here", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .NewFolder { folder: path.clone() } })
             }
-            menu_row(mut v, "rename", "Rename", vein.look.TEXT, .Ask { ask: .Rename { item: item.clone() } })
-            menu_row(mut v, "move", "Move to…", vein.look.TEXT, .Ask { ask: .Move { item: item.clone() } })
-            menu_row(mut v, "delete", "Delete", vein.look.DANGER, .Ask { ask: .Delete { item: item.clone() } })
+            menu_row(mut v, "rename", "Rename", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .Rename { item: item.clone() } })
+            menu_row(mut v, "move", "Move to…", MENU_W - 10.0, vein.look.TEXT, .Ask { ask: .Move { item: item.clone() } })
+            menu_row(mut v, "delete", "Delete", MENU_W - 10.0, vein.look.DANGER, .Ask { ask: .Delete { item: item.clone() } })
         }
     }
 }
