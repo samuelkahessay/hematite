@@ -1,7 +1,7 @@
 /// Arguments and the window.
 namespace vein
 
-priv const USAGE: str = "usage: vein [FOLDER]         open a vault\n       vein graph FOLDER    print its link graph as JSON"
+priv const USAGE: str = "usage: vein [FOLDER]         open a vault, or the last one\n       vein graph FOLDER    print its link graph as JSON"
 
 /// What the command line asked for.
 @derive(Eq, Show)
@@ -51,8 +51,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         },
         .Open { folder } => provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-            try { vein.window.run(folder)? } catch { why => {
-                std.sys.Stdio.eprintln("vein: can't watch for changes: ${why.kind}")
+            let memory: Option<str> = if std.sys.home_dir() is .Some(home) { .Some("$home/Library/Application Support/vein") } else { .None }
+            try { vein.window.run(folder, memory)? } catch { why => {
+                std.sys.Stdio.eprintln("vein: ${why.path}: ${why.kind}")
                 1
             } }
         }

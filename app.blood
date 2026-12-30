@@ -171,6 +171,24 @@ pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     s.load()
 }
 
+/// Opens the vault and the note a session left open. A note that is gone is left out.
+pub fn State.resume(mut s: State, last: vein.session.Session) needs { std.sys.Fs } {
+    let .Some(folder) = last.vault else { return }
+    s.open_vault(folder)
+    let .Some(note) = last.note else { return }
+    let here = [n.path.clone() for n in s.index.notes if n.path.text() == note]
+    if !here.is_empty() { s.go(here[0], "") }
+}
+
+/// What `resume` needs to get back here.
+pub fn State.session(s: State, frame: Option<vein.session.Frame>) -> vein.session.Session {
+    vein.session.Session {
+        vault: if s.vault is .Some(vault) { .Some(vault.root().to_owned()) } else { .None }
+        note: if s.doc is .Some(doc) { .Some(doc.path.text().to_owned()) } else { .None }
+        frame
+    }
+}
+
 /// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
 priv fn State.load(mut s: State) needs { std.sys.Fs } {
     let .Some(vault) = s.vault.clone() else { return }

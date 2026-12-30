@@ -10,7 +10,7 @@ You need macOS and Blood 0.0.27.
 
 ```sh
 blood build vein.main -o ./vein --release
-./vein                  # start with no vault and pick a folder
+./vein                  # reopen the last vault, or pick a folder
 ./vein ~/Notes          # open a vault
 ./vein graph ~/Notes    # print the link graph as JSON, without a window
 ```

@@ -291,3 +291,34 @@ test "following a missing link creates the note and opens it for writing" {
         assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com"]
     }
 }
+
+test "a session reopens the note it left, and copes when it is gone" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "one"), ("in/b.md", "two")])?
+        defer b.temp.close_quiet()
+        b.open("in/b.md")?
+        let left = b.s.session(.None)
+        b.s = State.new()
+        b.s.resume(left)
+        assert b.path() == "in/b.md"
+        assert b.text() == "two"
+        assert b.s.rows.len() == 3
+
+        std.sys.Fs.remove(b.temp.join("in/b.md")?)?
+        b.s = State.new()
+        b.s.resume(left)
+        assert b.s.vault is .Some(_)
+        assert b.path() == "(no note)"
+        assert b.notice() == ""
+
+        b.s = State.new()
+        b.s.resume(vein.session.Session { vault: .Some(b.temp.join("nowhere")?), note: .Some("a.md") })
+        assert b.s.vault is .None
+        assert b.notice() != ""
+
+        b.s = State.new()
+        b.s.resume(vein.session.Session {})
+        assert b.s.vault is .None
+        assert b.notice() == ""
+    }
+}

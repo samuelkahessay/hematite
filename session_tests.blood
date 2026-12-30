@@ -1,0 +1,25 @@
+namespace vein.session
+
+test "a session comes back as it was stored" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vein")?
+        defer temp.close_quiet()
+        let folder = temp.join("not/there yet")?
+        assert Session.load(folder) == Session {}
+        let s = Session { vault: .Some("/a “b”/c"), note: .Some("d/é.md"), frame: .Some(Frame { x: -3444.0, y: 982.5, w: 1200.0, h: 780.0 }) }
+        s.store(folder)?
+        assert Session.load(folder) == s
+        Session {}.store(folder)?
+        assert Session.load(folder) == Session {}
+    }
+}
+
+test "a damaged session is an empty one" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vein")?
+        defer temp.close_quiet()
+        Session { vault: .Some("/a") }.store(temp.path())?
+        std.sys.Fs.write_atomic(temp.join("session.json")?, "{\"vault\": ")?
+        assert Session.load(temp.path()) == Session {}
+    }
+}

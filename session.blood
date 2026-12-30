@@ -1,0 +1,30 @@
+/// What the app reopens with: the vault, the note and the window's place.
+namespace vein.session
+
+/// The window's frame in points. `y` grows upwards, as macOS counts it.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Frame {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Session {
+    pub vault: Option<str> = .None
+    pub note: Option<str> = .None
+    pub frame: Option<Frame> = .None
+}
+
+/// The session kept in `folder`. It is a convenience, so a missing or damaged one is empty.
+pub fn Session.load(folder: str) -> Session needs { std.sys.Fs } {
+    try { std.json.decode<Session>(std.sys.Fs.read_text("$folder/$FILE")?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Session {} }
+}
+
+pub fn Session.store(s: Session, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic("$folder/$FILE", std.json.encode(s))?
+}
+
+priv const FILE: str = "session.json"
