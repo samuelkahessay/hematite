@@ -1,0 +1,14 @@
+namespace vein.operand
+
+/// Folders that differ only by case can exist on some disks.
+test "an exact spelling picks one of two folders, and any other spelling is refused" {
+    let folders = [vein.path.FolderPath.parse(path)? for path in ["Beds", "beds", "Old"]]
+    let ix = vein.index.Index.new([vein.index.Note.new(vein.path.NotePath.parse("Old/a.md")?, .Some(""))], [])
+    assert item(ix, folders, "beds/")? == .Folder { path: folders[1].clone() }
+    assert item(ix, folders, "Beds")? == .Folder { path: folders[0].clone() }
+    let why = try { let _ = item(ix, folders, "BEDS")?; "" } catch { no => no.why }
+    assert why == "“BEDS” can mean Beds/, beds/. Give one of these paths."
+    assert new_note(folders, "beds/x")?.text() == "beds/x.md"
+    assert new_note(folders, "BEDS/x")?.text() == "BEDS/x.md"
+    assert new_note(folders, "OLD/new/x")?.text() == "Old/new/x.md"
+}
