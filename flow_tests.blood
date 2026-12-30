@@ -4,7 +4,7 @@ priv fn run(text: str, bold: bool = false) -> vein.page.Run { vein.page.Run { te
 
 /// Lines as text, with runs parted by `|`. Bold characters are twice as wide.
 priv fn shown(runs: Vec<vein.page.Run>, width: f32) -> Vec<str> {
-    [std.text.join([r.text.clone() for r in line], "|") for line in lines(runs, width, { s, look => if look.bold { 20.0 } else { 10.0 } })]
+    [std.text.join([r.text.clone() for r in line], "|") for line in lines(runs, width, { _, look => if look.bold { 20.0 } else { 10.0 } })]
 }
 
 test "styled text wraps at spaces, across runs, and keeps words made of several runs whole" {

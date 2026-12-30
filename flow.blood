@@ -4,6 +4,7 @@ namespace vein.flow
 /// Space on each side of a run that is drawn in a box of its own.
 pub const CHIP_PAD: f32 = 4.0
 
+@derive(Copy)
 priv struct Piece {
     run: u64
     start: u64
@@ -40,7 +41,7 @@ pub fn lines(runs: Vec<vein.page.Run>, width: f32, advance: (view str, vein.page
             if used + piece.width > width && !line.is_empty() && !space {
                 let cut = if safe > 0 { safe } else { line.len() }
                 out.push(joined(runs, line, cut))
-                line = [Piece { run: line[i].run, start: line[i].start, end: line[i].end, width: line[i].width } for i in cut..line.len()]
+                line = [line[i] for i in cut..line.len()]
                 used = 0.0
                 for p in line { used += p.width }
                 safe = 0

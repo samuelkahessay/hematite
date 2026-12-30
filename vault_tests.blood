@@ -68,9 +68,9 @@ test "a note that is not UTF-8 has no text and is never written" {
         defer temp.close_quiet()
         let root = temp.path()
         let bytes: Vec<u8> = [0x66, 0xff, 0xfe, 0x0a]
-        std.sys.Fs.write("$root/raw.md", bytes.clone())?
+        std.sys.Fs.write("$root/raw.md", bytes)?
         let v = Vault.open(root)?
-        assert v.read(note("raw.md")?)?.text is .None
+        assert v.load([]).notes[0].text is .None
         assert v.save(note("raw.md")?, "", "mine")? == .Changed
         assert std.sys.Fs.read("$root/raw.md")? == bytes
     }
@@ -132,7 +132,10 @@ test "nothing is written through a symlink" {
         assert moved == "link"
         let saved = try { let _ = v.save(note("o.md")?, "outside", "x")?; "" } catch { Trouble.Linked { path } => path, _ => ? }
         assert saved == "o.md"
-        assert v.read(note("o.md")?)?.text == .Some("outside")
+        // A linked file still reads.
+        let texts = [(n.text ?? "").clone() for n in v.load([]).notes]
+        texts.sort()
+        assert texts == ["a", "outside"]
         assert std.sys.Fs.list(outside.path())?.len() == 1
         assert std.sys.Fs.read_text(outside.join("o.md")?)? == "outside"
     }
