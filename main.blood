@@ -73,22 +73,29 @@ priv struct Look {
     folders: Vec<hematite.path.FolderPath>
 }
 
-priv fn read(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { hematite.vault.Trouble } {
+priv fn read_plain(folder: str, eager_text: bool = false) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { hematite.vault.Trouble } {
     let vault = hematite.vault.Vault.open(folder)?
-    let listing = vault.load([])
+    let listing = if eager_text { vault.load([]) } else { vault.load_lazy([]) }
+    finish_read(vault, move listing)
+}
+
+priv fn read_cached(folder: str, cache_dir: Option<str>, eager_text: bool = false) -> Look needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { hematite.vault.Trouble } {
+    let vault = hematite.vault.Vault.open(folder)?
+    let listing = vault.load_cached([], cache_dir, eager_text)
+    finish_read(vault, move listing)
+}
+
+priv fn finish_read(vault: hematite.vault.Vault, move listing: hematite.vault.Listing) -> Look needs { std.sys.Stdio } {
     listing.unread.sort()
     for path in listing.unread { std.sys.Stdio.eprintln("hematite: could not read “$path”") }
     listing.folders.sort_by { a, b => a.text().cmp(b.text()) }
-    Look { vault, ix: hematite.index.Index.new(listing.notes, listing.files), folders: listing.folders }
+    Look { vault: vault.clone(), ix: hematite.index.Index.new(listing.notes, listing.files), folders: listing.folders }
 }
 
-/// `read`, also naming the notes that are there but have no text to look at.
-priv fn read_notes(folder: str) -> Look needs { std.sys.Fs, std.sys.Stdio } fails { hematite.vault.Trouble } {
-    let look = read(folder)?
-    for note in look.ix.notes {
-        if note.text is .None { std.sys.Stdio.eprintln("hematite: “${note.path.text()}” is not UTF-8, so its text and links are left out") }
+priv fn warn_non_utf8(ix: hematite.index.Index) needs { std.sys.Stdio } {
+    for note in ix.notes {
+        if !note.utf8 { std.sys.Stdio.eprintln("hematite: “${note.path.text()}” is not UTF-8, so its text and links are left out") }
     }
-    look
 }
 
 priv fn print(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$json\n")? }
@@ -98,6 +105,26 @@ priv fn typed_text() -> str needs { std.sys.Stdio } fails { hematite.operand.Ref
     try { bytes.to_str()? } catch { std.Malformed { .. } => fail hematite.operand.Refused { why: "Standard input is not UTF-8." } }
 }
 
+priv fn links_needed(ix: hematite.index.Index, id: u64) -> Vec<u64> {
+    let need: Vec<u64> = [id]
+    for at in ix.incoming[id] { need.push(at.note) }
+    need.dedup()
+    need
+}
+
+priv fn broken_needed(ix: hematite.index.Index) -> Vec<u64> {
+    let need: Vec<u64> = []
+    for id in 0..ix.notes.len() {
+        for target in ix.targets[id] {
+            if target is .Missing || target is .Nothing {
+                need.push(id)
+                break
+            }
+        }
+    }
+    need
+}
+
 priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, hematite.operand.Refused, hematite.vault.Trouble } {
     match command {
         .Help => std.sys.Stdio.write_out("$USAGE\n")?,
@@ -105,20 +132,32 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
-        .Graph { folder } => print(std.json.encode(hematite.report.graph(read(folder)?.ix)))?,
-        .Notes { folder } => print(std.json.encode(hematite.report.notes(read_notes(folder)?.ix)))?,
+        .Graph { folder } => print(std.json.encode(hematite.report.graph(read_plain(folder)?.ix)))?,
+        .Notes { folder } => {
+            let look = read_plain(folder)?
+            warn_non_utf8(look.ix)
+            print(std.json.encode(hematite.report.notes(look.ix)))?
+        }
         .Links { folder, note } => {
-            let look = read_notes(folder)?
+            let look = read_plain(folder)?
+            warn_non_utf8(look.ix)
             let id = hematite.operand.note(look.ix, note)?
+            look.vault.ensure_texts(mut look.ix, links_needed(look.ix, id))
             print(std.json.encode(hematite.report.links(look.ix, id)))?
         }
-        .Search { folder, text } => print(std.json.encode(hematite.report.search(read_notes(folder)?.ix, text)))?,
+        .Search { folder, text } => {
+            let look = read_plain(folder, true)?
+            warn_non_utf8(look.ix)
+            print(std.json.encode(hematite.report.search(look.ix, text)))?
+        }
         .Broken { folder } => {
-            let look = read_notes(folder)?
+            let look = read_plain(folder)?
+            warn_non_utf8(look.ix)
+            look.vault.ensure_texts(mut look.ix, broken_needed(look.ix))
             print(std.json.encode(hematite.report.broken(look.ix, look.folders)))?
         }
         .New { folder, path } => {
-            let look = read(folder)?
+            let look = read_plain(folder)?
             let note = hematite.operand.new_note(look.folders, path)?
             look.vault.create_note(note, typed_text()?)?
             print(std.json.encode(hematite.report.New { path: note.text().to_owned() }))?
@@ -127,9 +166,11 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             // Moves take turns, so that one started beside another finds the links it left.
             let held = hematite.vault.Vault.open(folder)?.hold()
             defer { if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
-            let look = read_notes(folder)?
+            let look = read_plain(folder)?
+            warn_non_utf8(look.ix)
             let item = hematite.operand.item(look.ix, look.folders, from)?
             let m = hematite.operand.destination(look.folders, item, to)?
+            look.vault.ensure_texts(mut look.ix, look.ix.affected_by(m))
             let report = hematite.report.moved(m, look.vault.move_linked(look.ix, m, dry_run)?)
             print(std.json.encode(report))?
             if !report.failed.is_empty() {
@@ -138,7 +179,70 @@ priv fn answer(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             }
         }
         .Trash { folder, path } => {
-            let look = read(folder)?
+            let look = read_plain(folder)?
+            let item = hematite.operand.item_at(look.ix, look.folders, path)?
+            let to = look.vault.trash(item)?
+            print(std.json.encode(hematite.report.Trash { from: item.text(), to }))?
+        }
+    }
+    0
+}
+
+priv fn answer_cached(command: Command, cache_dir: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, hematite.operand.Refused, hematite.vault.Trouble } {
+    match command {
+        .Help => std.sys.Stdio.write_out("$USAGE\n")?,
+        .Wrong | .Open { .. } => {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        .Graph { folder } => print(std.json.encode(hematite.report.graph(read_cached(folder, cache_dir)?.ix)))?,
+        .Notes { folder } => {
+            let look = read_cached(folder, cache_dir)?
+            warn_non_utf8(look.ix)
+            print(std.json.encode(hematite.report.notes(look.ix)))?
+        }
+        .Links { folder, note } => {
+            let look = read_cached(folder, cache_dir)?
+            warn_non_utf8(look.ix)
+            let id = hematite.operand.note(look.ix, note)?
+            look.vault.ensure_texts_par(mut look.ix, links_needed(look.ix, id))
+            print(std.json.encode(hematite.report.links(look.ix, id)))?
+        }
+        .Search { folder, text } => {
+            let look = read_cached(folder, cache_dir, true)?
+            warn_non_utf8(look.ix)
+            print(std.json.encode(hematite.report.search(look.ix, text)))?
+        }
+        .Broken { folder } => {
+            let look = read_cached(folder, cache_dir)?
+            warn_non_utf8(look.ix)
+            look.vault.ensure_texts_par(mut look.ix, broken_needed(look.ix))
+            print(std.json.encode(hematite.report.broken(look.ix, look.folders)))?
+        }
+        .New { folder, path } => {
+            let look = read_cached(folder, cache_dir)?
+            let note = hematite.operand.new_note(look.folders, path)?
+            look.vault.create_note(note, typed_text()?)?
+            print(std.json.encode(hematite.report.New { path: note.text().to_owned() }))?
+        }
+        .Move { folder, from, to, dry_run } => {
+            // Moves take turns, so that one started beside another finds the links it left.
+            let held = hematite.vault.Vault.open(folder)?.hold()
+            defer { if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
+            let look = read_cached(folder, cache_dir)?
+            warn_non_utf8(look.ix)
+            let item = hematite.operand.item(look.ix, look.folders, from)?
+            let m = hematite.operand.destination(look.folders, item, to)?
+            look.vault.ensure_texts_par(mut look.ix, look.ix.affected_by(m))
+            let report = hematite.report.moved(m, look.vault.move_linked(look.ix, m, dry_run)?)
+            print(std.json.encode(report))?
+            if !report.failed.is_empty() {
+                std.sys.Stdio.eprintln("hematite: could not update the links in ${std.text.join(report.failed, ", ")}")
+                return 1
+            }
+        }
+        .Trash { folder, path } => {
+            let look = read_cached(folder, cache_dir)?
             let item = hematite.operand.item_at(look.ix, look.folders, path)?
             let to = look.vault.trash(item)?
             print(std.json.encode(hematite.report.Trash { from: item.text(), to }))?
@@ -158,16 +262,32 @@ pub fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     1
 }
 
+priv fn run_with_cache(command: Command, cache_dir: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let why = try { return answer_cached(command, cache_dir)? } catch {
+        std.sys.IoError { .. } => return 1,
+        hematite.operand.Refused { why } => why,
+        trouble => trouble.message(),
+    }
+    std.sys.Stdio.eprintln("hematite: $why")
+    1
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
     let command = parse_args(args)
-    let .Open { folder } = command else { return run(command) }
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        let memory: Option<str> = if std.sys.home_dir() is .Some(home) { .Some("$home/Library/Application Support/Hematite") } else { .None }
-        try { hematite.window.run(folder, memory)? } catch { why => {
-            std.sys.Stdio.eprintln("hematite: ${why.path}: ${why.kind}")
-            1
-        } }
+    let home = std.sys.home_dir()
+    let cache_dir: Option<str> = if home is .Some(h) { .Some("$h/Library/Caches/Hematite") } else { .None }
+    provide { std.tasks.PoolTasks } {
+        let .Open { folder } = command else {
+            return if cache_dir is .Some(_) { run_with_cache(command, cache_dir) } else { run(command) }
+        }
+        provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            let memory: Option<str> = if home is .Some(h) { .Some("$h/Library/Application Support/Hematite") } else { .None }
+            try { hematite.window.run(folder, memory, cache_dir)? } catch { why => {
+                std.sys.Stdio.eprintln("hematite: ${why.path}: ${why.kind}")
+                1
+            } }
+        }
     }
 }

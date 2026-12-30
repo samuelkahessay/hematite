@@ -48,6 +48,8 @@ pub struct Listing {
     pub folders: Vec<hematite.path.FolderPath>
     /// Vault paths that could not be read.
     pub unread: Vec<str>
+    /// How many notes were satisfied from the on-disk index cache without opening their files.
+    pub cache_hits: u64 = 0
 }
 
 pub fn Vault.open(folder: str) -> Vault needs { std.sys.Fs } fails { Trouble } {
@@ -85,7 +87,23 @@ priv fn Vault.absolute(v: Vault, path: view str) -> str {
 }
 
 priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
-    a.kind == b.kind && a.len == b.len && a.modified == b.modified && a.changed == b.changed && a.inode == b.inode && a.dev == b.dev
+    a.kind == b.kind
+        && a.len == b.len
+        && a.modified == b.modified
+        && a.changed == b.changed
+        && a.inode == b.inode
+        && a.inode_hi == b.inode_hi
+        && a.dev == b.dev
+        && a.mode == b.mode
+}
+
+/// True when `std.sys.Fs` is backed by the real host OS filesystem (not an in-memory test layer).
+priv fn is_native_fs(root: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(root, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.native_fd(fd) is .Some(_)
+    } catch { std.sys.IoError { .. } => false }
 }
 
 /// Metadata for the entry at `path`. A symlink to a file reads as that file with kind `Symlink`;
@@ -111,6 +129,59 @@ priv fn Vault.text_of(v: Vault, path: str) -> Option<str> needs { std.sys.Fs } f
 
 /// Reads the vault, reusing the notes in `known` whose files have not changed.
 pub fn Vault.load(v: Vault, move known: Vec<hematite.index.Note>) -> Listing needs { std.sys.Fs } {
+    v.load_serial(move known, hematite.cache.Cache.empty(), true)
+}
+
+/// Reads the vault without keeping unread note bodies in RAM, reusing unchanged notes from `known`.
+pub fn Vault.load_lazy(v: Vault, move known: Vec<hematite.index.Note>) -> Listing needs { std.sys.Fs } {
+    v.load_serial(move known, hematite.cache.Cache.empty(), false)
+}
+
+/// Reads the vault, consulting and refreshing a verified index cache under `cache_dir` (never in
+/// the vault). When `eager_text` is false, unchanged and newly scanned notes drop their body text
+/// after link scanning so unread note bodies stay out of RAM; callers load specific texts on demand
+/// via `ensure_text` / `ensure_texts`.
+pub fn Vault.load_cached(
+    v: Vault,
+    move known: Vec<hematite.index.Note>,
+    cache_dir: Option<str>,
+    eager_text: bool = false,
+) -> Listing needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    v.load_cached_at(move known, cache_dir, eager_text, std.sys.Clock.wall())
+}
+
+pub fn Vault.load_cached_at(
+    v: Vault,
+    move known: Vec<hematite.index.Note>,
+    cache_dir: Option<str>,
+    eager_text: bool,
+    snapshot: std.time.Timestamp,
+) -> Listing needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let cached = if cache_dir is .Some(dir) { hematite.cache.load(dir, v.root) } else { hematite.cache.Cache.empty() }
+    let out = if is_native_fs(v.root) {
+        v.load_native(move known, cached, eager_text)
+    } else {
+        v.load_serial(move known, cached, eager_text)
+    }
+    if cache_dir is .Some(dir) {
+        let cacheable: u64 = 0
+        for note in out.notes {
+            if note.seen is .Some(st) && st.kind is .File && st.inode != 0 && st.changed.ns > 0 { cacheable += 1 }
+        }
+        if out.cache_hits != cacheable || cached.entries.len() != cacheable {
+            let _ = hematite.cache.save(dir, v.root, snapshot, out.notes)
+        }
+    }
+    out
+}
+
+/// Writes the current index notes to the cache directory.
+pub fn Vault.save_cache(v: Vault, cache_dir: Option<str>, notes: Vec<hematite.index.Note>) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(dir) = cache_dir else { return }
+    let _ = hematite.cache.save(dir, v.root, std.sys.Clock.wall(), notes)
+}
+
+priv fn Vault.load_serial(v: Vault, move known: Vec<hematite.index.Note>, cached: hematite.cache.Cache, eager_text: bool) -> Listing needs { std.sys.Fs } {
     let old: Map<str, hematite.index.Note> = Map.new()
     for note in move known { old.insert(note.path.text().to_owned(), note) }
     let out = Listing { notes: [], files: [], folders: [hematite.path.FolderPath.root()], unread: [] }
@@ -118,7 +189,7 @@ pub fn Vault.load(v: Vault, move known: Vec<hematite.index.Note>) -> Listing nee
     while next < out.folders.len() {
         let folder = out.folders[next].clone()
         next += 1
-        try { v.load_folder(folder, mut old, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
+        try { v.load_folder(folder, mut old, cached, eager_text, mut out)? } catch { why => out.missed(folder.text().to_owned(), why) }
     }
     out
 }
@@ -128,7 +199,14 @@ priv fn Listing.missed(mut l: Listing, path: str, why: Trouble) {
     if !(why is .Gone { .. }) { l.unread.push(path.clone()) }
 }
 
-priv fn Vault.load_folder(v: Vault, folder: hematite.path.FolderPath, mut old: Map<str, hematite.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+priv fn Vault.load_folder(
+    v: Vault,
+    folder: hematite.path.FolderPath,
+    mut old: Map<str, hematite.index.Note>,
+    cached: hematite.cache.Cache,
+    eager_text: bool,
+    mut out: Listing,
+) needs { std.sys.Fs } fails { Trouble } {
     let entries = try { std.sys.Fs.list(v.absolute(folder.text()))? } catch { why => fail failed(folder.text().to_owned(), why) }
     for entry in entries {
         if std.text.starts_with(entry.name, ".") { continue }
@@ -138,22 +216,379 @@ priv fn Vault.load_folder(v: Vault, folder: hematite.path.FolderPath, mut old: M
             out.folders.push(inner)
             continue
         }
-        try { v.load_file(path, mut old, mut out)? } catch { why => out.missed(path, why) }
+        try { v.load_file(path, mut old, cached, eager_text, mut out)? } catch { why => out.missed(path, why) }
     }
 }
 
-priv fn Vault.load_file(v: Vault, path: str, mut old: Map<str, hematite.index.Note>, mut out: Listing) needs { std.sys.Fs } fails { Trouble } {
+priv fn Vault.load_file(
+    v: Vault,
+    path: str,
+    mut old: Map<str, hematite.index.Note>,
+    cached: hematite.cache.Cache,
+    eager_text: bool,
+    mut out: Listing,
+) needs { std.sys.Fs } fails { Trouble } {
     let seen = v.look(path)?
     if seen.kind != .File && seen.kind != .Symlink { return }
     let note = try { hematite.path.NotePath.parse(path)? } catch { hematite.path.PathRefused.NotNote => {
         out.files.push(path.clone())
         return
     }, why => fail .Failed { path: path.clone(), why: why.message() } }
-    if old.remove(path) is .Some(known) && known.seen is .Some(before) && same_file(before, seen) {
+    if old.remove(path) is .Some(known) && known.seen is .Some(before) && same_file(before, seen) && (!eager_text || known.text_loaded) {
         out.notes.push(known)
         return
     }
-    out.notes.push(hematite.index.Note.new(note, v.text_of(path)?, .Some(seen)))
+    if !eager_text && cached.lookup(path, seen) is .Some(hit) {
+        out.cache_hits += 1
+        out.notes.push(hematite.index.Note.indexed(note, hit.utf8, hit.links.clone(), .Some(seen)))
+        return
+    }
+    let text = v.text_of(path)?
+    if eager_text {
+        out.notes.push(hematite.index.Note.new(note, move text, .Some(seen)))
+    } else {
+        let utf8 = text is .Some(_)
+        let links = if text is .Some(src) { hematite.links.scan(src) } else { [] }
+        out.notes.push(hematite.index.Note.indexed(note, utf8, move links, .Some(seen)))
+    }
+}
+
+priv struct DirWork {
+    folder: hematite.path.FolderPath
+    entries: Vec<std.sys.DirEntry>
+}
+
+priv struct Chunk {
+    notes: Vec<hematite.index.Note>
+    reused: Vec<u64>
+    files: Vec<str>
+    unread: Vec<str>
+    cache_hits: u64 = 0
+}
+
+priv fn read_fd_text(fd: std.os.Fd, expected_len: u64) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.with_capacity(expected_len + 1)
+    loop {
+        let rem = if expected_len >= b.len() { expected_len - b.len() + 1 } else { 4096u64 }
+        let n = b.read_from_fd(fd, std.num.max(rem, 4096u64))?
+        if n == 0 { break }
+    }
+    try { .Some(std.bytes.Bytes.into_str(move b)?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn Vault.load_dir_native(
+    v: Vault,
+    work: DirWork,
+    known: Vec<hematite.index.Note>,
+    known_index: Map<str, u64>,
+    cached: hematite.cache.Cache,
+    eager_text: bool,
+    nofollow: i32,
+) -> Chunk needs { std.sys.Fs, std.os.Libc } {
+    let out = Chunk { notes: [], reused: [], files: [], unread: [] }
+    let dir_path = v.absolute(work.folder.text())
+    let dfd = try { std.os.DirFd.open_dir_nofollow(dir_path)? } catch { std.os.Errno { code } => {
+        if code != std.os.ENOENT { out.unread.push(work.folder.text().to_owned()) }
+        return out
+    } }
+    defer dfd.close_quiet()
+
+    for entry in work.entries {
+        let inner = try { work.folder.child(entry.name)? } catch { why => {
+            let _ = why
+            out.unread.push(entry.name.clone())
+            continue
+        } }
+        let path = inner.text().to_owned()
+        let st_res = try { dfd.borrow_dir().fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)? }
+        let seen = match st_res {
+            .Ok(raw_st) => std.sys.stat_meta(raw_st),
+            .Err(std.os.Errno { code }) => {
+                if code != std.os.ENOENT { out.unread.push(path) }
+                continue
+            }
+        }
+        if seen.kind is .Symlink {
+            let target_seen = try { v.look(path)? } catch { why => {
+                if !(why is .Gone { .. }) { out.unread.push(path) }
+                continue
+            } }
+            let note = try { hematite.path.NotePath.parse(path)? } catch { hematite.path.PathRefused.NotNote => {
+                out.files.push(path)
+                continue
+            }, why => {
+                let _ = why
+                out.unread.push(path)
+                continue
+            } }
+            if known_index.get_view_str(path) is .Some(ki)
+                && known[ki].seen is .Some(before)
+                && same_file(before, target_seen)
+                && (!eager_text || known[ki].text_loaded)
+            {
+                out.reused.push(ki)
+                continue
+            }
+            let text = try { v.text_of(path)? } catch { why => {
+                if !(why is .Gone { .. }) { out.unread.push(path) }
+                continue
+            } }
+            if eager_text {
+                out.notes.push(hematite.index.Note.new(note, move text, .Some(target_seen)))
+            } else {
+                let utf8 = text is .Some(_)
+                let links = if text is .Some(src) { hematite.links.scan(src) } else { [] }
+                out.notes.push(hematite.index.Note.indexed(note, utf8, move links, .Some(target_seen)))
+            }
+            continue
+        }
+        if !(seen.kind is .File) { continue }
+        let note = try { hematite.path.NotePath.parse(path)? } catch { hematite.path.PathRefused.NotNote => {
+            out.files.push(path)
+            continue
+        }, why => {
+            let _ = why
+            out.unread.push(path)
+            continue
+        } }
+        if known_index.get_view_str(path) is .Some(ki)
+            && known[ki].seen is .Some(before)
+            && same_file(before, seen)
+            && (!eager_text || known[ki].text_loaded)
+        {
+            out.reused.push(ki)
+            continue
+        }
+        if !eager_text && cached.lookup(path, seen) is .Some(hit) {
+            out.cache_hits += 1
+            out.notes.push(hematite.index.Note.indexed(note, hit.utf8, hit.links.clone(), .Some(seen)))
+            continue
+        }
+        let open_res = try { dfd.borrow_dir().open_at_bytes(entry.name, std.os.O_RDONLY | nofollow | std.os.O_CLOEXEC, 0u32)? }
+        match move open_res {
+            .Ok(fd) => {
+                defer { let _ = try std.os.close(move fd) }
+                let read_res = try {
+                    let actual = std.sys.stat_meta(fd.fstat()?)
+                    if !(actual.kind is .File) { return out }
+                    (actual, read_fd_text(fd, actual.len)?)
+                }
+                match move read_res {
+                    .Ok((actual, text)) => {
+                        if eager_text {
+                            out.notes.push(hematite.index.Note.new(note, move text, .Some(actual)))
+                        } else {
+                            let utf8 = text is .Some(_)
+                            let links = if text is .Some(src) { hematite.links.scan(src) } else { [] }
+                            out.notes.push(hematite.index.Note.indexed(note, utf8, move links, .Some(actual)))
+                        }
+                    }
+                    .Err(std.os.Errno { code }) => if code != std.os.ENOENT { out.unread.push(path) },
+                }
+            }
+            .Err(std.os.Errno { code }) => {
+                if code == std.os.ENOENT { continue }
+                // Fallback when a file turned into a symlink between fstatat and openat.
+                if code == std.os.ELOOP {
+                    try {
+                        let ts = v.look(path)?
+                        let text = v.text_of(path)?
+                        if eager_text {
+                            out.notes.push(hematite.index.Note.new(note, move text, .Some(ts)))
+                        } else {
+                            let utf8 = text is .Some(_)
+                            let links = if text is .Some(src) { hematite.links.scan(src) } else { [] }
+                            out.notes.push(hematite.index.Note.indexed(note, utf8, move links, .Some(ts)))
+                        }
+                    } catch { why => if !(why is .Gone { .. }) { out.unread.push(path) } }
+                } else {
+                    out.unread.push(path)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn Vault.load_native(
+    v: Vault,
+    move known: Vec<hematite.index.Note>,
+    cached: hematite.cache.Cache,
+    eager_text: bool,
+) -> Listing needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let known_index: Map<str, u64> = Map.new()
+    for i in 0..known.len() { known_index.insert(known[i].path.text().to_owned(), i) }
+
+    let folders: Vec<hematite.path.FolderPath> = [hematite.path.FolderPath.root()]
+    let dir_work: Vec<DirWork> = []
+    let unread: Vec<str> = []
+    let next: u64 = 0
+    while next < folders.len() {
+        let folder = folders[next].clone()
+        next += 1
+        let dir_path = v.absolute(folder.text())
+        let entries = try {
+            let dfd = std.os.DirFd.open_dir_nofollow(dir_path)?
+            defer dfd.close_quiet()
+            dfd.list_dir()?
+        } catch { std.os.Errno { code } => {
+            if code != std.os.ENOENT { unread.push(folder.text().to_owned()) }
+            continue
+        } }
+        let file_entries: Vec<std.sys.DirEntry> = []
+        for entry in move entries {
+            if std.text.starts_with(entry.name, ".") { continue }
+            if entry.kind is .Dir {
+                if try { folder.child(entry.name)? } is .Ok(child) { folders.push(child) }
+                else { unread.push(entry.name.clone()) }
+                continue
+            }
+            if entry.kind is .Other {
+                let kind_res = try { std.sys.Fs.lstat(v.absolute(if folder.is_root() { entry.name.clone() } else { "${folder.text()}/${entry.name}" }))?.kind }
+                if kind_res is .Ok(.Dir) {
+                    if try { folder.child(entry.name)? } is .Ok(child) { folders.push(child) }
+                    else { unread.push(entry.name.clone()) }
+                    continue
+                }
+            }
+            file_entries.push(entry)
+        }
+        if !file_entries.is_empty() { dir_work.push(DirWork { folder, entries: file_entries }) }
+    }
+
+    let nofollow = std.os.o_nofollow()
+    let workers: u64 = if dir_work.len() <= 2 { 1u64 } else if dir_work.len() < 16 { 4u64 } else { 6u64 }
+    let chunks = if workers == 1 {
+        [v.load_dir_native(work, known, known_index, cached, eager_text, nofollow) for work in dir_work]
+    } else {
+        std.tasks.for_n_bounded(dir_work.len(), workers) { idx =>
+            v.load_dir_native(dir_work[idx], known, known_index, cached, eager_text, nofollow)
+        }
+    }
+
+    let slots: Vec<Option<hematite.index.Note>> = [.Some(note) for note in move known]
+    let out = Listing { notes: [], files: [], folders, unread, cache_hits: 0 }
+    for chunk in move chunks {
+        out.cache_hits += chunk.cache_hits
+        for note in move chunk.notes { out.notes.push(note) }
+        for ki in chunk.reused {
+            if std.mem.take(mut slots[ki]) is .Some(note) { out.notes.push(note) }
+        }
+        for file in move chunk.files { out.files.push(file) }
+        for path in move chunk.unread { out.unread.push(path) }
+    }
+    out
+}
+
+/// Ensures note `id` has its body text loaded from disk. If the file changed since the cache stat,
+/// re-scans its links and updates the index so stale data is never shown or written.
+pub fn Vault.ensure_text(v: Vault, mut ix: hematite.index.Index, id: u64) needs { std.sys.Fs } {
+    if id >= ix.notes.len() || ix.notes[id].text_loaded { return }
+    let path = ix.notes[id].path.text().to_owned()
+    let seen = try { v.look(path)? } catch { why => {
+        let _ = why
+        ix.fill_text(id, .None)
+        return
+    } }
+    let text = try { v.text_of(path)? } catch { why => {
+        let _ = why
+        ix.fill_text(id, .None)
+        return
+    } }
+    if ix.notes[id].seen is .Some(before) && same_file(before, seen) {
+        ix.fill_text(id, move text)
+    } else {
+        ix.set_text_opt(id, move text, .Some(seen))
+    }
+}
+
+priv struct LoadedText {
+    id: u64
+    seen: Option<std.sys.Stat>
+    text: Option<str>
+}
+
+/// Loads body text on demand for every note in `ids` whose text is not yet loaded.
+pub fn Vault.ensure_texts(v: Vault, mut ix: hematite.index.Index, ids: Vec<u64>) needs { std.sys.Fs } {
+    for id in ids { v.ensure_text(mut ix, id) }
+}
+
+/// Parallel version of `ensure_texts` for commands and startup paths with a task pool.
+pub fn Vault.ensure_texts_par(v: Vault, mut ix: hematite.index.Index, ids: Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let todo: Vec<u64> = []
+    for id in ids {
+        if id < ix.notes.len() && !ix.notes[id].text_loaded { todo.push(id) }
+    }
+    if todo.is_empty() { return }
+    if todo.len() < 16 || !is_native_fs(v.root) {
+        for id in todo { v.ensure_text(mut ix, id) }
+        return
+    }
+    let paths = [ix.notes[id].path.text().to_owned() for id in todo]
+    let loaded = std.tasks.for_n_bounded(todo.len(), 6u64) { idx =>
+        let id = todo[idx]
+        let path = paths[idx]
+        let seen = try { Option.Some(v.look(path)?) } catch { why => {
+            let _ = why
+            Option<std.sys.Stat>.None
+        } }
+        let text: Option<str> = if seen is .Some(_) {
+            try { v.text_of(path)? } catch { why => {
+                let _ = why
+                Option<str>.None
+            } }
+        } else { Option<str>.None }
+        LoadedText { id, seen, text }
+    }
+    let changed = false
+    for item in move loaded {
+        let .Some(seen) = item.seen else {
+            ix.fill_text(item.id, .None)
+            continue
+        }
+        if ix.notes[item.id].seen is .Some(before) && same_file(before, seen) {
+            ix.fill_text(item.id, move item.text)
+        } else {
+            ix.notes[item.id].utf8 = item.text is .Some(_)
+            ix.notes[item.id].links = if item.text is .Some(src) { hematite.links.scan(src) } else { [] }
+            ix.notes[item.id].text = item.text
+            ix.notes[item.id].text_loaded = true
+            ix.notes[item.id].seen = .Some(seen)
+            changed = true
+        }
+    }
+    if changed {
+        let notes = std.mem.replace(mut ix, hematite.index.Index.empty())
+        ix = hematite.index.Index.new(notes.notes, notes.files)
+    }
+}
+
+/// Lists only the vault's root entries and reads `open_note` directly, for fast first paint while a
+/// cold full scan runs in the background.
+pub fn Vault.quick_peek(v: Vault, open_note: Option<str>) -> (Vec<hematite.path.FolderPath>, Vec<hematite.path.NotePath>, Option<(hematite.path.NotePath, Option<str>)>) needs { std.sys.Fs } {
+    let folders: Vec<hematite.path.FolderPath> = [hematite.path.FolderPath.root()]
+    let notes: Vec<hematite.path.NotePath> = []
+    if try { std.sys.Fs.list(v.root)? } is .Ok(entries) {
+        for entry in entries {
+            if std.text.starts_with(entry.name, ".") { continue }
+            if entry.kind is .Dir {
+                if try { hematite.path.FolderPath.parse(entry.name)? } is .Ok(f) { folders.push(f) }
+            } else if try { hematite.path.NotePath.parse(entry.name)? } is .Ok(n) {
+                notes.push(n)
+            }
+        }
+    }
+    let opened: Option<(hematite.path.NotePath, Option<str>)> = .None
+    if open_note is .Some(wanted) {
+        if try { hematite.path.NotePath.parse(wanted)? } is .Ok(path) {
+            if try { v.look(path.text().to_owned())? } is .Ok(seen) && (seen.kind is .File || seen.kind is .Symlink) {
+                if try { v.text_of(path.text().to_owned())? } is .Ok(text) {
+                    opened = .Some((path, text))
+                }
+            }
+        }
+    }
+    (folders, notes, opened)
 }
 
 /// What to do about a folder that is not there.

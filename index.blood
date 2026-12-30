@@ -3,16 +3,28 @@ namespace hematite.index
 
 pub struct Note {
     pub path: hematite.path.NotePath
-    /// `.None` when the file is not valid UTF-8: the note exists, but has no links and is never written.
+    /// `.None` when the file is not valid UTF-8, or when its text has not been loaded from disk yet
+    /// (`text_loaded == false`).
     pub text: Option<str>
+    /// False when the file is not valid UTF-8: the note exists, has no links, and is never written.
+    pub utf8: bool = true
+    /// False when links came from the verified index cache and the note body has not been read yet.
+    pub text_loaded: bool = true
     pub links: Vec<hematite.links.Link> = []
-    /// The file's metadata when `text` was read, so a rescan can skip files that did not change.
+    /// The file's metadata when `text` or `links` were read, so a rescan can skip unchanged files.
     pub seen: Option<std.sys.Stat> = .None
 }
 
 pub fn Note.new(move path: hematite.path.NotePath, move text: Option<str>, seen: Option<std.sys.Stat> = .None) -> Note {
+    let utf8 = text is .Some(_)
     let links = if text is .Some(source) { hematite.links.scan(source) } else { [] }
-    Note { path, text, links, seen }
+    Note { path, text, utf8, text_loaded: true, links, seen }
+}
+
+/// Builds a note whose links are already known (from the verified index cache or a scan whose
+/// body was discarded to save memory).
+pub fn Note.indexed(move path: hematite.path.NotePath, utf8: bool, move links: Vec<hematite.links.Link>, seen: Option<std.sys.Stat>) -> Note {
+    Note { path, text: .None, utf8, text_loaded: !utf8, links, seen }
 }
 
 /// Where a link leads.
@@ -118,11 +130,25 @@ pub fn Index.empty() -> Index { Index.new([], []) }
 
 /// Replaces one note's text. Paths stay as they are, so only this note's links resolve again.
 pub fn Index.set_text(mut ix: Index, id: u64, move text: str, seen: Option<std.sys.Stat>) {
-    ix.notes[id].links = hematite.links.scan(text)
-    ix.notes[id].text = .Some(text)
+    ix.set_text_opt(id, .Some(text), seen)
+}
+
+/// Replaces one note's text (or `.None` when not valid UTF-8) and updates its resolved links.
+pub fn Index.set_text_opt(mut ix: Index, id: u64, move text: Option<str>, seen: Option<std.sys.Stat>) {
+    ix.notes[id].utf8 = text is .Some(_)
+    ix.notes[id].links = if text is .Some(source) { hematite.links.scan(source) } else { [] }
+    ix.notes[id].text = text
+    ix.notes[id].text_loaded = true
     ix.notes[id].seen = seen
     ix.targets[id] = ix.resolve_all(id)
     ix.count_incoming()
+}
+
+/// Attaches the already-matching file text for a cached note without re-scanning its links.
+pub fn Index.fill_text(mut ix: Index, id: u64, move text: Option<str>) {
+    ix.notes[id].utf8 = text is .Some(_)
+    ix.notes[id].text = text
+    ix.notes[id].text_loaded = true
 }
 
 priv fn Index.count_incoming(mut ix: Index) {
@@ -310,6 +336,23 @@ priv fn After.spell(a: After, link: hematite.links.Link, folder: hematite.path.F
     let path = if rooted { "/$to" } else { hematite.path.relative(folder, to) }
     if std.text.starts_with(link.target, "./") && !std.text.starts_with(path, "../") { path = "./$path" }
     .Some(hematite.links.encode_path(path, angle))
+}
+
+/// The note ids whose text `plan(m)` will need in order to rewrite links. Uses only paths and
+/// scanned links, so unaffected notes never need their bodies read from disk.
+pub fn Index.affected_by(ix: Index, m: Move) -> Vec<u64> {
+    let moved = [m.apply_note(note.path) for note in ix.notes]
+    let out: Vec<u64> = []
+    for id in 0..ix.notes.len() {
+        if !ix.notes[id].utf8 { continue }
+        for i in 0..ix.targets[id].len() {
+            if ix.place_after(m, moved, id, ix.notes[id].links[i], ix.targets[id][i]) is .Some(_) {
+                out.push(id)
+                break
+            }
+        }
+    }
+    out
 }
 
 /// The edits that keep every link to a moved file, and every relative link inside a moved note,

@@ -73,6 +73,8 @@ pub enum Which { Whole, Near }
 
 pub struct State {
     pub vault: Option<hematite.vault.Vault> = .None
+    /// Where the verified index cache lives (outside the vault), or `.None` to disable caching.
+    pub cache_dir: Option<str> = .None
     /// The vault as it is on disk.
     pub index: hematite.index.Index
     pub folders: Vec<hematite.path.FolderPath> = []
@@ -170,6 +172,9 @@ pub fn State.is_moving(s: State) -> bool {
 
 priv fn State.say(mut s: State, tone: Tone, text: str) { s.notice = .Some(Notice { text: text.clone(), tone }) }
 
+/// Links to the open note whose body text is preloaded for backlink snippets.
+priv const BACKLINKS_PRELOAD: u64 = 100
+
 pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     s.open_vault_at(folder, .None)
 }
@@ -177,7 +182,7 @@ pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
 priv fn State.open_vault_at(mut s: State, folder: str, open_note: Option<str>) needs { std.sys.Fs } {
     if !s.leave() { return }
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
-    s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, ..State.new() }
+    s = State { vault: .Some(vault.clone()), cache_dir: s.cache_dir.clone(), notice: s.notice.clone(), rev: s.rev, ..State.new() }
     s.load_and_open(open_note)
 }
 
@@ -196,25 +201,36 @@ pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematit
     }
 }
 
-/// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
-priv fn State.load(mut s: State) needs { std.sys.Fs } { s.load_and_open(.None) }
+/// Installs a pre-loaded vault listing (from cached/background startup) and opens `open_note`.
+pub fn State.install_vault(
+    mut s: State,
+    vault: hematite.vault.Vault,
+    move listing: hematite.vault.Listing,
+    open_note: Option<str>,
+) needs { std.sys.Fs } {
+    s = State { vault: .Some(vault.clone()), cache_dir: s.cache_dir.clone(), notice: s.notice.clone(), rev: s.rev, ..State.new() }
+    s.apply_listing(move listing, open_note)
+}
 
-priv fn State.load_and_open(mut s: State, open_note: Option<str>) needs { std.sys.Fs } {
+/// Applies an already-read vault listing to `s`.
+priv fn State.apply_listing(mut s: State, move listing: hematite.vault.Listing, open_note: Option<str>) needs { std.sys.Fs } {
     let .Some(vault) = s.vault.clone() else { return }
-    let known = std.mem.replace(mut s.index, hematite.index.Index.empty()).notes
-    let listing = vault.load(move known)
     s.index = hematite.index.Index.new(listing.notes, listing.files)
     s.folders = listing.folders
     if !listing.unread.is_empty() { s.say(.Bad, "Hematite couldn't read ${std.text.join(listing.unread, ", ")}.") }
     if open_note is .Some(wanted) {
-        if try { hematite.path.NotePath.parse(wanted)? } is .Ok(path) && s.on_disk(path) is .Some(text) {
-            let source = text ?? ""
-            s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
-            s.expand_to(path.folder())
+        if try { hematite.path.NotePath.parse(wanted)? } is .Ok(path) && s.index.id_of(path) is .Some(id) {
+            vault.ensure_text(mut s.index, id)
+            if s.on_disk(path) is .Some(text) {
+                let source = text ?? ""
+                s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
+                s.expand_to(path.folder())
+            }
         }
     } else {
         s.settle_doc()
     }
+    s.ensure_doc_texts()
     s.arrange()
     let whole = hematite.graph.Graph.whole(s.index)
     s.whole.show(whole)
@@ -222,8 +238,37 @@ priv fn State.load_and_open(mut s: State, open_note: Option<str>) needs { std.sy
     s.read_page()
 }
 
-priv fn State.settle_doc(mut s: State) {
+/// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
+priv fn State.load(mut s: State) needs { std.sys.Fs } { s.load_and_open(.None) }
+
+priv fn State.load_and_open(mut s: State, open_note: Option<str>) needs { std.sys.Fs } {
+    let .Some(vault) = s.vault.clone() else { return }
+    let known = std.mem.replace(mut s.index, hematite.index.Index.empty()).notes
+    let listing = vault.load_lazy(move known)
+    s.apply_listing(move listing, open_note)
+}
+
+/// Loads body text on demand for the open note and the backlinks currently shown beside it.
+priv fn State.ensure_doc_texts(mut s: State) needs { std.sys.Fs } {
+    let .Some(vault) = s.vault.clone() else { return }
+    let .Some(doc) = s.doc else { return }
+    let .Some(doc_id) = s.index.id_of(doc.path) else { return }
+    let ids: Vec<u64> = []
+    if !s.index.notes[doc_id].text_loaded { ids.push(doc_id) }
+    let links = s.index.incoming[doc_id]
+    let first = if doc.all_links { links.len() } else { std.num.min(links.len(), BACKLINKS_PRELOAD) }
+    for i in 0..first {
+        let from = links[i].note
+        if (i == 0 || from != links[i - 1].note) && !s.index.notes[from].text_loaded { ids.push(from) }
+    }
+    if !ids.is_empty() { vault.ensure_texts(mut s.index, ids) }
+}
+
+priv fn State.settle_doc(mut s: State) needs { std.sys.Fs } {
     let .Some(doc) = std.mem.take(mut s.doc) else { return }
+    if s.vault is .Some(vault) && s.index.id_of(doc.path) is .Some(id) {
+        vault.ensure_text(mut s.index, id)
+    }
     if s.on_disk(doc.path) is .Some(.Some(disk)) {
         if doc.editor.text() == doc.base { doc.editor.replace_all(disk) }
         if doc.editor.text() == disk { doc.base = disk }
@@ -315,6 +360,9 @@ priv fn State.go(mut s: State, path: hematite.path.NotePath, heading: str) needs
     s.heading = heading.clone()
     if s.doc is .Some(doc) && doc.path == path { return s.read_page() }
     if !s.leave() { return }
+    if s.vault is .Some(vault) && s.index.id_of(path) is .Some(id) {
+        vault.ensure_text(mut s.index, id)
+    }
     if s.on_disk(path) is .Some(text) {
         let source = text ?? ""
         s.doc = .Some(Doc { path: path.clone(), editor: hematite.editor.Editor.new(source.clone()), base: source })
@@ -362,6 +410,7 @@ priv fn State.relocate(mut s: State, m: hematite.index.Move) needs { std.sys.Fs 
     s.save()
     if s.has_edits() { fail Refused { why: "The open note isn't saved yet. Settle that first." } }
     s.load()
+    vault.ensure_texts(mut s.index, s.index.affected_by(m))
     let moved = try { vault.move_linked(s.index, m, false)? } catch { why => fail Refused { why: why.message() } }
     if std.mem.take(mut s.doc) is .Some(doc) {
         doc.path = m.apply_note(doc.path)
@@ -489,6 +538,7 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
         }
         .AllLinks => if std.mem.take(mut s.doc) is .Some(doc) {
             s.doc = .Some(Doc { all_links: true, ..doc })
+            s.ensure_doc_texts()
             s.rev += 1
         }
         .Arrived => s.heading = "",

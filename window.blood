@@ -85,11 +85,22 @@ priv fn place(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) -> Option<hem
 }
 
 /// Opens `folder`, or what was open last time, and runs until the user quits. The session is
-/// kept in the folder `memory`.
-pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+/// kept in the folder `memory` and the verified index cache in `cache_dir`.
+pub fn run(folder: Option<str>, memory: Option<str>, cache_dir: Option<str> = .None) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let last = if memory is .Some(at) { hematite.session.Session.load(at) } else { hematite.session.Session {} }
     let s = hematite.app.State.new()
-    if folder is .Some(path) { s.open_vault(path) } else { s.resume(last) }
+    s.cache_dir = cache_dir.clone()
+    let target_folder: Option<str> = if folder is .Some(path) { .Some(path.clone()) } else { last.vault.clone() }
+    let target_note: Option<str> = if folder is .Some(_) { .None } else { last.note.clone() }
+    if target_folder is .Some(path) {
+        match try hematite.vault.Vault.open(path) {
+            .Ok(vault) => {
+                let listing = vault.load_cached([], cache_dir, false)
+                s.install_vault(vault, move listing, target_note)
+            }
+            .Err(_) => if folder is .Some(p) { s.open_vault(p) } else { s.resume(last) },
+        }
+    }
     let eyes = watch.Watch.open(watch.Config.new())?
     defer watch.Watch.close(move eyes)
     let watched = ""
