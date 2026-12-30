@@ -28,7 +28,7 @@ xcrun actool "$here/mac/$program.icon" --compile "$app/Contents/Resources" --app
 blood_home=$(dirname "$(realpath "$(command -v blood)")")
 mkdir "$app/Contents/Resources/Blood"
 cp "$blood_home/LICENSE" "$blood_home/THIRD-PARTY-NOTICES.md" "$blood_home/UNICODE-LICENSE.txt" "$app/Contents/Resources/Blood/"
-cp "$here/LICENSE" "$app/Contents/Resources/"
+cp "$here/LICENSE" "$here/THIRD-PARTY-THEMES.md" "$app/Contents/Resources/"
 set_key() { plutil -replace "$1" -string "$2" "$plist"; }
 set_key CFBundleExecutable "$program"
 set_key CFBundleIdentifier "$id"

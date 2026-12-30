@@ -1,0 +1,361 @@
+/// Colours for the interface, built-in presets, and the user's theme choice.
+namespace hematite.theme
+
+/// Whether a theme has a dark or a light ground.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Darkness { Dark, Light }
+
+/// A built-in colour palette.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Preset {
+    HematiteDark
+    HematiteLight
+    CatppuccinMocha
+    CatppuccinLatte
+    Nord
+    GruvboxDark
+    GruvboxLight
+    Dracula
+    SolarizedDark
+    RosePine
+    RosePineDawn
+    TokyoNight
+    TokyoNightDay
+}
+
+/// What theme the user picked.
+@derive(Eq, Show, std.Json)
+pub enum Choice {
+    /// Follows `.obsidian/appearance.json` in the open vault.
+    Match
+    /// One of the built-in presets.
+    Preset { pub preset: Preset }
+    /// A theme installed under `.obsidian/themes/<folder>` in the open vault.
+    Vault { pub folder: str, pub darkness: Darkness }
+}
+
+/// Every colour the interface draws with.
+@derive(Eq)
+pub struct Theme {
+    pub dark: bool
+    pub ground: ui.Color
+    pub side: ui.Color
+    pub raised: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub soft: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub link: ui.Color
+    pub missing: ui.Color
+    pub danger: ui.Color
+    pub node: ui.Color
+    pub scrim: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn dark_scrim() -> ui.Color { ui.Color.from_rgb(0x050706, 0.55) }
+pub fn light_scrim() -> ui.Color { ui.Color.from_rgb(0x161618, 0.28) }
+
+pub fn Theme.default() -> Theme { Preset.HematiteDark.theme() }
+
+pub fn Theme.base(dark: bool) -> Theme {
+    if dark { Preset.HematiteDark.theme() } else { Preset.HematiteLight.theme() }
+}
+
+pub fn Choice.default() -> Choice { .Preset { preset: .HematiteDark } }
+
+pub fn Preset.all() -> Vec<Preset> {
+    [
+        .HematiteDark,
+        .HematiteLight,
+        .CatppuccinMocha,
+        .CatppuccinLatte,
+        .Nord,
+        .GruvboxDark,
+        .GruvboxLight,
+        .Dracula,
+        .SolarizedDark,
+        .RosePine,
+        .RosePineDawn,
+        .TokyoNight,
+        .TokyoNightDay,
+    ]
+}
+
+pub fn Preset.name(p: Preset) -> str {
+    match p {
+        .HematiteDark => "Hematite Dark",
+        .HematiteLight => "Hematite Light",
+        .CatppuccinMocha => "Catppuccin Mocha",
+        .CatppuccinLatte => "Catppuccin Latte",
+        .Nord => "Nord",
+        .GruvboxDark => "Gruvbox Dark",
+        .GruvboxLight => "Gruvbox Light",
+        .Dracula => "Dracula",
+        .SolarizedDark => "Solarized Dark",
+        .RosePine => "Rosé Pine",
+        .RosePineDawn => "Rosé Pine Dawn",
+        .TokyoNight => "Tokyo Night",
+        .TokyoNightDay => "Tokyo Night Day",
+    }
+}
+
+pub fn Preset.theme(p: Preset) -> Theme {
+    match p {
+        .HematiteDark => Theme {
+            dark: true
+            ground: rgb(0x161618)
+            side: rgb(0x1c1c1f)
+            raised: rgb(0x26262b)
+            line: rgb(0x323238)
+            text: rgb(0xe4e2e0)
+            soft: rgb(0xa3a09e)
+            faint: rgb(0x72706e)
+            accent: rgb(0xe05e50)
+            on_accent: rgb(0x161618)
+            link: rgb(0xe05e50)
+            missing: rgb(0xdbb165)
+            danger: rgb(0xf06292)
+            node: rgb(0xadaaa7)
+            scrim: dark_scrim()
+        },
+        .HematiteLight => Theme {
+            dark: false
+            ground: rgb(0xfaf8f6)
+            side: rgb(0xf1eeea)
+            raised: rgb(0xe5e1dc)
+            line: rgb(0xd5d0c9)
+            text: rgb(0x1e1c1b)
+            soft: rgb(0x5c5855)
+            faint: rgb(0x7d7874)
+            accent: rgb(0xb52b20)
+            on_accent: rgb(0xfaf8f6)
+            link: rgb(0xb52b20)
+            missing: rgb(0x8a5a08)
+            danger: rgb(0xa8185b)
+            node: rgb(0x6b6764)
+            scrim: light_scrim()
+        },
+        .CatppuccinMocha => Theme {
+            dark: true
+            ground: rgb(0x1e1e2e)
+            side: rgb(0x181825)
+            raised: rgb(0x313244)
+            line: rgb(0x45475a)
+            text: rgb(0xcdd6f4)
+            soft: rgb(0xa6adc8)
+            faint: rgb(0x7f849c)
+            accent: rgb(0xcba6f7)
+            on_accent: rgb(0x11111b)
+            link: rgb(0x89b4fa)
+            missing: rgb(0xfab387)
+            danger: rgb(0xf38ba8)
+            node: rgb(0xbac2de)
+            scrim: dark_scrim()
+        },
+        .CatppuccinLatte => Theme {
+            dark: false
+            ground: rgb(0xeff1f5)
+            side: rgb(0xe6e9ef)
+            raised: rgb(0xccd0da)
+            line: rgb(0xbcc0cc)
+            text: rgb(0x4c4f69)
+            soft: rgb(0x6c6f85)
+            faint: rgb(0x7c7f93)
+            // Mauve meets 4.5:1 on Base where Latte Blue is 4.34:1; Teal meets 3:1 for missing links.
+            accent: rgb(0x8839ef)
+            on_accent: rgb(0xeff1f5)
+            link: rgb(0x8839ef)
+            missing: rgb(0x179299)
+            danger: rgb(0xd20f39)
+            node: rgb(0x5c5f77)
+            scrim: light_scrim()
+        },
+        .Nord => Theme {
+            dark: true
+            ground: rgb(0x2e3440)
+            side: rgb(0x3b4252)
+            raised: rgb(0x434c5e)
+            line: rgb(0x4c566a)
+            text: rgb(0xeceff4)
+            // Nord4 meets 3:1 where Nord3 is 1.69:1 on Polar Night.
+            soft: rgb(0xd8dee9)
+            faint: rgb(0x81a1c1)
+            accent: rgb(0x88c0d0)
+            on_accent: rgb(0x2e3440)
+            link: rgb(0x88c0d0)
+            missing: rgb(0xebcb8b)
+            danger: rgb(0xbf616a)
+            node: rgb(0xd8dee9)
+            scrim: dark_scrim()
+        },
+        .GruvboxDark => Theme {
+            dark: true
+            ground: rgb(0x282828)
+            side: rgb(0x1d2021)
+            raised: rgb(0x3c3836)
+            line: rgb(0x504945)
+            text: rgb(0xebdbb2)
+            soft: rgb(0xbdae93)
+            faint: rgb(0x928374)
+            accent: rgb(0xfe8019)
+            on_accent: rgb(0x1d2021)
+            link: rgb(0x83a598)
+            missing: rgb(0xfabd2f)
+            danger: rgb(0xfb4934)
+            node: rgb(0xa89984)
+            scrim: dark_scrim()
+        },
+        .GruvboxLight => Theme {
+            dark: false
+            ground: rgb(0xfbf1c7)
+            side: rgb(0xf2e5bc)
+            raised: rgb(0xebdbb2)
+            line: rgb(0xd5c4a1)
+            text: rgb(0x282828)
+            soft: rgb(0x504945)
+            faint: rgb(0x7c6f64)
+            accent: rgb(0xaf3a03)
+            on_accent: rgb(0xfbf1c7)
+            link: rgb(0x076678)
+            missing: rgb(0xb57614)
+            danger: rgb(0x9d0006)
+            node: rgb(0x665c54)
+            scrim: light_scrim()
+        },
+        .Dracula => Theme {
+            dark: true
+            ground: rgb(0x282a36)
+            side: rgb(0x21222c)
+            raised: rgb(0x44475a)
+            line: rgb(0x6272a4)
+            text: rgb(0xf8f8f2)
+            soft: rgb(0x6272a4)
+            faint: rgb(0x6272a4)
+            accent: rgb(0xbd93f9)
+            on_accent: rgb(0x282a36)
+            link: rgb(0x8be9fd)
+            missing: rgb(0xffb86c)
+            danger: rgb(0xff5555)
+            node: rgb(0xf8f8f2)
+            scrim: dark_scrim()
+        },
+        .SolarizedDark => Theme {
+            dark: true
+            ground: rgb(0x002b36)
+            side: rgb(0x073642)
+            raised: rgb(0x073642)
+            line: rgb(0x586e75)
+            // Base1 gives >= 4.5:1 on both Base03 and Base02; Cyan reaches 4.5:1 where Blue is 4.08:1.
+            text: rgb(0x93a1a1)
+            soft: rgb(0x839496)
+            faint: rgb(0x657b83)
+            accent: rgb(0x2aa198)
+            on_accent: rgb(0x002b36)
+            link: rgb(0x2aa198)
+            missing: rgb(0xb58900)
+            danger: rgb(0xdc322f)
+            node: rgb(0x839496)
+            scrim: dark_scrim()
+        },
+        .RosePine => Theme {
+            dark: true
+            ground: rgb(0x191724)
+            side: rgb(0x1f1d2e)
+            raised: rgb(0x26233a)
+            line: rgb(0x403d52)
+            text: rgb(0xe0def4)
+            soft: rgb(0x908caa)
+            faint: rgb(0x6e6a86)
+            accent: rgb(0xc4a7e7)
+            on_accent: rgb(0x191724)
+            link: rgb(0x9ccfd8)
+            missing: rgb(0xf6c177)
+            danger: rgb(0xeb6f92)
+            node: rgb(0x908caa)
+            scrim: dark_scrim()
+        },
+        .RosePineDawn => Theme {
+            dark: false
+            ground: rgb(0xfaf4ed)
+            side: rgb(0xf2e9e1)
+            raised: rgb(0xdfdad9)
+            line: rgb(0xcecacd)
+            text: rgb(0x464261)
+            soft: rgb(0x797593)
+            faint: rgb(0x9893a5)
+            // Pine meets 4.5:1 on Base; Iris meets 3:1 for missing links where Gold is 2.05:1.
+            accent: rgb(0x286983)
+            on_accent: rgb(0xfaf4ed)
+            link: rgb(0x286983)
+            missing: rgb(0x907aa9)
+            danger: rgb(0xb4637a)
+            node: rgb(0x797593)
+            scrim: light_scrim()
+        },
+        .TokyoNight => Theme {
+            dark: true
+            ground: rgb(0x1a1b26)
+            side: rgb(0x16161e)
+            raised: rgb(0x24283b)
+            line: rgb(0x414868)
+            text: rgb(0xc0caf5)
+            soft: rgb(0x9aa5ce)
+            faint: rgb(0x565f89)
+            accent: rgb(0x7aa2f7)
+            on_accent: rgb(0x1a1b26)
+            link: rgb(0x7dcfff)
+            missing: rgb(0xe0af68)
+            danger: rgb(0xf7768e)
+            node: rgb(0xa9b1d6)
+            scrim: dark_scrim()
+        },
+        .TokyoNightDay => Theme {
+            dark: false
+            ground: rgb(0xe6e7ed)
+            side: rgb(0xd6d8df)
+            raised: rgb(0xdcdee3)
+            line: rgb(0xc1c2c7)
+            text: rgb(0x343b58)
+            soft: rgb(0x6c6e75)
+            faint: rgb(0x6c6e75)
+            accent: rgb(0x2959aa)
+            on_accent: rgb(0xe6e7ed)
+            link: rgb(0x2959aa)
+            missing: rgb(0x8f5e15)
+            danger: rgb(0x8c4351)
+            node: rgb(0x40434f)
+            scrim: light_scrim()
+        },
+    }
+}
+
+/// Relative luminance in `[0, 1]`, as WCAG 2.1 defines it. `ui.Color` stores linear sRGB channels.
+pub fn luminance(c: ui.Color) -> f64 {
+    0.2126 * c.r.to_f64() + 0.7152 * c.g.to_f64() + 0.0722 * c.b.to_f64()
+}
+
+/// WCAG 2.1 contrast ratio between two opaque colours, from 1.0 to 21.0.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f64 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    let hi = if la >= lb { la } else { lb }
+    let lo = if la >= lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Distance between two colours in 8-bit sRGB space, from 0.0 to ~441.7.
+pub fn srgb_distance(a: ui.Color, b: ui.Color) -> f64 {
+    let dr = ui.linear_to_srgb_u8(a.r).to_f64() - ui.linear_to_srgb_u8(b.r).to_f64()
+    let dg = ui.linear_to_srgb_u8(a.g).to_f64() - ui.linear_to_srgb_u8(b.g).to_f64()
+    let db = ui.linear_to_srgb_u8(a.b).to_f64() - ui.linear_to_srgb_u8(b.b).to_f64()
+    std.f64.sqrt(dr * dr + dg * dg + db * db)
+}
+
+/// Whichever of `dark_ink` or `light_ink` has more contrast against `bg`.
+pub fn best_on(bg: ui.Color, dark_ink: ui.Color, light_ink: ui.Color) -> ui.Color {
+    if contrast(dark_ink, bg) >= contrast(light_ink, bg) { dark_ink } else { light_ink }
+}

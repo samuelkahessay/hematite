@@ -1,0 +1,46 @@
+namespace hematite.theme
+
+test "contrast matches WCAG bounds on black and white" {
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    assert std.f64.abs(contrast(white, black) - 21.0) < 0.05
+    assert std.f64.abs(contrast(white, white) - 1.0) < 0.01
+}
+
+test "every built-in preset meets readability and role separation rules" {
+    let presets = Preset.all()
+    assert presets.len() >= 8
+    for p in presets {
+        let t = p.theme()
+        // Normal text and links meet 4.5:1 against their background.
+        assert contrast(t.text, t.ground) >= 4.5
+        assert contrast(t.text, t.side) >= 4.5
+        assert contrast(t.link, t.ground) >= 4.5
+        assert contrast(t.accent, t.ground) >= 4.5
+        assert contrast(t.on_accent, t.accent) >= 4.5
+        // Muted text meets 3:1 against its background.
+        assert contrast(t.soft, t.ground) >= 3.0
+        assert contrast(t.soft, t.side) >= 3.0
+        assert contrast(t.missing, t.ground) >= 3.0
+        assert contrast(t.danger, t.ground) >= 3.0
+        // Missing links stay clearly different from real links, and danger from accent.
+        assert srgb_distance(t.missing, t.link) >= 45.0
+        assert srgb_distance(t.danger, t.accent) >= 45.0
+        // Darkness matches the ground luminance.
+        if t.dark { assert luminance(t.ground) < 0.25 } else { assert luminance(t.ground) > 0.5 }
+    }
+}
+
+test "theme choices round-trip through JSON" {
+    let choices: Vec<Choice> = [
+        .Match,
+        .Preset { preset: .HematiteDark },
+        .Preset { preset: .RosePineDawn },
+        .Vault { folder: "Minimal", darkness: .Light },
+        .Vault { folder: "My Theme", darkness: .Dark },
+    ]
+    for c in choices {
+        let encoded = std.json.encode(c)
+        assert std.json.decode<Choice>(encoded)? == c
+    }
+}
