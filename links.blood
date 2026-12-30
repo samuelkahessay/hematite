@@ -1,0 +1,399 @@
+/// The one scanner that decides what is a link.
+///
+/// The reading view, backlinks, rename and the graph all start from `in_text`, run over the blocks
+/// the Markdown parser reports, so they cannot disagree about code, escapes or brackets.
+namespace vein.links
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn Span.of(s: Span, text: [u8]) -> str { std.text.from_utf8_lossy(text[s.start..s.end]) }
+
+/// How the target is written, which a rename must keep.
+@derive(Copy, Eq, Show)
+pub enum Style {
+    /// `[[target]]`
+    Wiki
+    /// `[label](target.md)`
+    Inline { angle: bool }
+    /// `[label]: target.md`, the definition a reference link uses.
+    Definition { angle: bool }
+}
+
+@derive(Eq, Show)
+pub struct Link {
+    pub style: Style
+    pub embed: bool = false
+    /// The whole link, brackets and `!` included.
+    pub span: Span
+    /// The text a reader sees.
+    pub label: Span
+    /// The bytes naming the file, without heading or alias. A rename rewrites only these.
+    pub path: Span
+    /// `path` decoded. Empty when the link points at a heading in its own note.
+    pub target: str
+    pub heading: str = ""
+}
+
+priv const MAX_PARENS: u64 = 32
+
+/// The end of the code span opening at `at`, or `.None` when its backticks never close.
+priv fn code_end(b: [u8], at: u64) -> Option<u64> {
+    let open = backticks_end(b, at)
+    let i = open
+    while i < b.len {
+        i = std.bytes.find_byte(b, i, b.len, '`')
+        if i == b.len { return .None }
+        let end = backticks_end(b, i)
+        if end - i == open - at { return .Some(end) }
+        i = end
+    }
+    .None
+}
+
+priv fn backticks_end(b: [u8], at: u64) -> u64 {
+    let end = at
+    while end < b.len && b[end] == '`' { end += 1 }
+    end
+}
+
+priv fn trimmed(b: [u8], start: u64, end: u64) -> Span {
+    let from = start
+    let to = end
+    while from < to && std.text.is_ascii_space(b[from]) { from += 1 }
+    while to > from && std.text.is_ascii_space(b[to - 1]) { to -= 1 }
+    Span { start: from, end: to }
+}
+
+/// `[[target#heading|alias]]` whose brackets open at `at`.
+priv fn wiki_at(b: [u8], at: u64) -> Option<Link> {
+    let from = at + 2
+    let hash: Option<u64> = .None
+    let bar: Option<(u64, u64)> = .None
+    let i = from
+    while i + 1 < b.len {
+        let c = b[i]
+        if c == '\n' || c == '\r' { return .None }
+        if c == '`' {
+            i = code_end(b, i) ?? backticks_end(b, i)
+            continue
+        }
+        if c == ']' && b[i + 1] == ']' { break }
+        if c == '[' && b[i + 1] == '[' { return .None }
+        if bar is .None {
+            if c == '[' || c == ']' { return .None }
+            // Tables write the alias bar as `\|`.
+            if c == '\\' && b[i + 1] == '|' {
+                bar = .Some((i, i + 2))
+                i += 2
+                continue
+            }
+            if c == '|' { bar = .Some((i, i + 1)) }
+            if c == '#' && hash is .None { hash = .Some(i) }
+        }
+        i += 1
+    }
+    if i + 1 >= b.len { return .None }
+    let (names_end, alias) = match bar {
+        .Some((end, start)) => (end, trimmed(b, start, i)),
+        .None => (i, Span { start: i, end: i }),
+    }
+    let path = trimmed(b, from, hash ?? names_end)
+    let heading = match hash {
+        .Some(h) => trimmed(b, h + 1, names_end),
+        .None => Span { start: names_end, end: names_end },
+    }
+    if path.start == path.end && heading.start == heading.end { return .None }
+    .Some(Link {
+        style: .Wiki,
+        span: Span { start: at, end: i + 2 },
+        label: if alias.start < alias.end { alias } else { trimmed(b, from, names_end) },
+        path,
+        target: path.of(b),
+        heading: heading.of(b),
+    })
+}
+
+@derive(Copy)
+priv struct Dest {
+    span: Span
+    angle: bool
+    end: u64
+}
+
+priv fn skip_space(b: [u8], at: u64) -> u64 {
+    let i = at
+    let lines: u64 = 0
+    while i < b.len && std.text.is_ascii_space(b[i]) {
+        if b[i] == '\n' {
+            lines += 1
+            if lines > 1 { return i }
+        }
+        i += 1
+    }
+    i
+}
+
+/// A link destination starting at `at`: `<..>` or bare text with balanced parentheses.
+priv fn dest_at(b: [u8], at: u64) -> Option<Dest> {
+    if at < b.len && b[at] == '<' {
+        let i = at + 1
+        while i < b.len && b[i] != '>' {
+            if b[i] == '\n' || b[i] == '<' { return .None }
+            i += if b[i] == '\\' { 2 } else { 1 }
+        }
+        if i >= b.len { return .None }
+        return .Some(Dest { span: Span { start: at + 1, end: i }, angle: true, end: i + 1 })
+    }
+    let depth: u64 = 0
+    let i = at
+    while i < b.len && b[i] > ' ' {
+        if b[i] == '\\' && i + 1 < b.len && is_punct(b[i + 1]) {
+            i += 2
+            continue
+        }
+        if b[i] == '(' {
+            depth += 1
+            if depth > MAX_PARENS { return .None }
+        }
+        if b[i] == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        i += 1
+    }
+    if depth != 0 { return .None }
+    .Some(Dest { span: Span { start: at, end: i }, angle: false, end: i })
+}
+
+/// The end of an optional quoted title at `at`, or `at` itself when there is none.
+priv fn title_end(b: [u8], at: u64) -> Option<u64> {
+    if at >= b.len { return .Some(at) }
+    let close: u8 = match b[at] { '"' => '"', '\'' => '\'', '(' => ')', _ => return .Some(at) }
+    let i = at + 1
+    while i < b.len && b[i] != close { i += if b[i] == '\\' { 2 } else { 1 } }
+    if i >= b.len { .None } else { .Some(i + 1) }
+}
+
+/// `(destination "title")` whose parenthesis opens at `at`.
+priv fn target_at(b: [u8], at: u64) -> Option<Dest> {
+    let .Some(dest) = dest_at(b, skip_space(b, at + 1)) else { return .None }
+    let after = skip_space(b, dest.end)
+    let .Some(titled) = title_end(b, after) else { return .None }
+    let end = skip_space(b, titled)
+    if end >= b.len || b[end] != ')' || (titled > after && after == dest.end) { return .None }
+    .Some(Dest { end: end + 1, ..dest })
+}
+
+priv fn is_punct(c: u8) -> bool { c > ' ' && c < 127 && !std.text.is_ascii_alnum(c) }
+
+priv fn has_scheme(dest: str) -> bool {
+    let end = dest.skip_bytes(0) { c => std.text.is_ascii_alnum(c) || c == '+' || c == '-' || c == '.' }
+    end >= 2 && end < dest.len && dest.byte(end) == ':'
+}
+
+priv fn unescape(raw: str) -> str {
+    if !std.text.contains(raw, "\\") { return raw.clone() }
+    let out = std.text.Builder.with_capacity(raw.len)
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < raw.len {
+        if raw.byte(i) == '\\' && is_punct(raw.byte(i + 1)) {
+            out.push_str(raw[from..i])
+            from = i + 1
+            i += 1
+        }
+        i += 1
+    }
+    out.push_str(raw[from..raw.len])
+    out.finish()
+}
+
+pub fn percent_decode(raw: str) -> str {
+    let out = ""
+    try { std.url.decode_segment(raw, mut out)? } catch { std.Malformed { .. } => return raw.clone() }
+    out
+}
+
+/// A Markdown destination as a link to a file in the vault. `.None` for web addresses and for
+/// anchors in the same note.
+priv fn file_link(b: [u8], dest: Dest, style: Style, span: Span, label: Span) -> Option<Link> {
+    let raw = dest.span.of(b)
+    if has_scheme(raw) || std.text.starts_with(raw, "//") { return .None }
+    let end = std.text.find_byte_in(raw, 0, raw.len, '#')
+    let anchor = unescape(raw[std.num.min(end + 1, raw.len)..raw.len].clone())
+    // A `?` starts a query, unless what follows makes this a note's name.
+    if !vein.path.is_note_name(raw[0..end]) { end = std.text.find_byte_in(raw, 0, end, '?') }
+    if end == 0 { return .None }
+    let escaped = unescape(raw[0..end].clone())
+    let path = Span { start: dest.span.start, end: dest.span.start + end }
+    .Some(Link { style, span, label, path, target: percent_decode(escaped), heading: percent_decode(anchor) })
+}
+
+/// Every link to a file in the text of one Markdown block, ordered by where it starts. Images
+/// count, as embeds. An image can sit inside another link's label. Spans index `b`.
+pub fn in_text(b: [u8]) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let open: Vec<u64> = []
+    // Where the last link of any kind started: links do not nest, and the inner one wins.
+    let last_link: Option<u64> = .None
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '\\' {
+            i += 2
+            continue
+        }
+        if b[i] == '`' {
+            i = code_end(b, i) ?? backticks_end(b, i)
+            continue
+        }
+        if b[i] == '[' {
+            if i + 1 < b.len && b[i + 1] == '[' && wiki_at(b, i) is .Some(link) {
+                let embed = i > 0 && b[i - 1] == '!' && !escaped(b, i - 1)
+                let end = link.span.end
+                last_link = .Some(i)
+                out.push(Link { embed, span: Span { start: if embed { i - 1 } else { i }, end }, ..link })
+                i = end
+                continue
+            }
+            open.push(i)
+            i += 1
+            continue
+        }
+        i += 1
+        if b[i - 1] != ']' || open.is_empty() { continue }
+        let from = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        if i >= b.len || b[i] != '(' { continue }
+        let .Some(dest) = target_at(b, i) else { continue }
+        let label = Span { start: from + 1, end: i - 1 }
+        let embed = from > 0 && b[from - 1] == '!' && !escaped(b, from - 1)
+        i = dest.end
+        if !embed {
+            if last_link is .Some(inner) && inner > from { continue }
+            last_link = .Some(from)
+        }
+        let span = Span { start: if embed { from - 1 } else { from }, end: dest.end }
+        if file_link(b, dest, .Inline { angle: dest.angle }, span, label) is .Some(link) {
+            out.push(Link { embed, ..link })
+        }
+    }
+    out.sort_by { a, b => a.span.start.cmp(b.span.start) }
+    out
+}
+
+priv fn escaped(b: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && b[i - 1] == '\\' { i -= 1 }
+    (at - i) % 2 == 1
+}
+
+@derive(Copy, Eq, Show)
+pub struct Frontmatter {
+    /// The YAML between the fences.
+    pub body: Span
+    /// Where the Markdown starts.
+    pub end: u64
+}
+
+/// The YAML block that opens a note, if its fence closes.
+pub fn frontmatter(source: str) -> Option<Frontmatter> {
+    let b: [u8] = source
+    let start = line_end(b, 0)
+    if !is_fence(b, 0, start) { return .None }
+    let at = start
+    while at < b.len {
+        let end = line_end(b, at)
+        if is_fence(b, at, end) { return .Some(Frontmatter { body: Span { start, end: at }, end }) }
+        at = end
+    }
+    .None
+}
+
+/// The offset after the newline that ends the line holding `at`.
+priv fn line_end(b: [u8], at: u64) -> u64 { std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len) }
+
+priv fn is_fence(b: [u8], start: u64, end: u64) -> bool {
+    let line = trimmed(b, start, end)
+    line.start == start && line.end == start + 3 && b[start] == '-' && b[start + 1] == '-' && b[start + 2] == '-'
+}
+
+/// Reference definitions in the lines no block claimed.
+priv fn definitions(source: [u8], from: u64, to: u64, mut out: Vec<Link>) {
+    let at = from
+    while at < to {
+        let end = line_end(source, at)
+        if definition_at(source, at, end) is .Some(link) { out.push(link) }
+        at = end
+    }
+}
+
+priv fn definition_at(source: [u8], start: u64, end: u64) -> Option<Link> {
+    let b = source[0..end]
+    let i = start
+    while i < end && (std.text.is_ascii_space(b[i]) || b[i] == '>' || b[i] == '-' || b[i] == '*' || b[i] == '+') { i += 1 }
+    if i >= end || b[i] != '[' { return .None }
+    let close = std.bytes.find_byte(b, i, end, ']')
+    if close + 1 >= end || b[close + 1] != ':' { return .None }
+    let .Some(dest) = dest_at(b, skip_space(b, close + 2)) else { return .None }
+    file_link(b, dest, .Definition { angle: dest.angle }, Span { start: i, end: dest.end }, Span { start: i + 1, end: close })
+}
+
+/// `in_text` over a whole note, reference definitions and frontmatter included. Spans index `source`.
+pub fn scan(source: str) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let from: u64 = 0
+    if frontmatter(source) is .Some(front) {
+        let at = front.body.start
+        for link in in_text(source[at..front.body.end]) {
+            out.push(moved(link) { s => Span { start: s.start + at, end: s.end + at } })
+        }
+        from = front.end
+    }
+    let body = source[from..source.len]
+    let claimed: u64 = 0
+    let found: Vec<Link> = []
+    md.parse_events(body, .Gfm) { batch, mut _ =>
+        for i in 0..batch.events.len {
+            let (text, whole) = match batch.events[i] {
+                .Para { text, .. } | .Heading { text, .. } | .Raw { text } | .Table { text, .. } => (text, batch.source_span(text)),
+                .Code { .. } => (md.Span { start: 0, end: 0 }, batch.sources[i]),
+                _ => continue,
+            }
+            if whole.start > claimed { definitions(body, claimed, whole.start, mut found) }
+            claimed = std.num.max(claimed, whole.end)
+            for piece in block_pieces(batch.events[i], text, batch.text) {
+                for link in in_text(piece.slice(batch.text)) {
+                    found.push(moved(link) { s =>
+                        let mapped = batch.source_span(md.Span { start: s.start + piece.start, end: s.end + piece.start })
+                        Span { start: mapped.start, end: mapped.end }
+                    })
+                }
+            }
+        }
+    }
+    definitions(body, claimed, body.len, mut found)
+    for link in found { out.push(moved(link) { s => Span { start: s.start + from, end: s.end + from } }) }
+    out
+}
+
+/// The parts of a block whose inline syntax cannot reach into each other: a table's rows, or the
+/// whole text of any other block.
+pub fn block_pieces(event: md.Block, text: md.Span, b: [u8]) -> Vec<md.Span> {
+    if !(event is .Table { .. }) { return [text] }
+    let rows: Vec<md.Span> = []
+    let at = text.start
+    while at < text.end {
+        let end = std.bytes.find_byte(b, at, text.end, '\n')
+        rows.push(md.Span { start: at, end })
+        at = end + 1
+    }
+    rows
+}
+
+priv fn moved(link: Link, place: Span -> Span) -> Link {
+    Link { span: place(link.span), label: place(link.label), path: place(link.path), ..link.clone() }
+}

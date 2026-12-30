@@ -1,0 +1,239 @@
+/// Vault-relative paths and the text rules for comparing them.
+///
+/// `NotePath` and `FolderPath` can only be made by the parsers here, which refuse absolute paths,
+/// `.`, `..`, empty segments and dot-prefixed segments. Code holding one can therefore join it to
+/// the vault root without another check.
+namespace vein.path
+
+@derive(Copy, Eq, Show)
+pub enum PathRefused {
+    Empty
+    Absolute
+    Escapes
+    Hidden
+    NotNote
+}
+
+pub fn PathRefused.message(why: PathRefused) -> str {
+    match why {
+        .Empty => "The name is empty.",
+        .Absolute => "The path must be inside the vault.",
+        .Escapes => "The path must be inside the vault.",
+        .Hidden => "Names can't start with a dot.",
+        .NotNote => "Notes must end in .md.",
+    }
+}
+
+/// A Markdown file, relative to the vault root, such as `garden/Soil.md`.
+@derive(Eq, Show, Hash)
+pub struct NotePath { priv text: str }
+
+/// A folder relative to the vault root. The root itself is the empty path.
+@derive(Eq, Show, Hash)
+pub struct FolderPath { priv text: str }
+
+priv fn check_segments(text: str) fails { PathRefused } {
+    if text.len == 0 { fail .Empty }
+    if text.byte(0) == '/' { fail .Absolute }
+    let start: u64 = 0
+    while start <= text.len {
+        let end = std.text.find_byte_in(text, start, text.len, '/')
+        let part = text[start..end]
+        if part.len == 0 { fail .Empty }
+        if part == ".." || part == "." { fail .Escapes }
+        if part.byte(0) == '.' { fail .Hidden }
+        if std.text.find_byte_in(part, 0, part.len, 0u8) < part.len { fail .Escapes }
+        start = end + 1
+    }
+}
+
+pub fn is_note_name(name: str) -> bool {
+    name.len > 3 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, name.len - 3)..name.len], ".md")
+}
+
+pub fn NotePath.parse(text: str) -> NotePath fails { PathRefused } {
+    check_segments(text)?
+    if !is_note_name(text[last_segment(text)..text.len]) { fail .NotNote }
+    NotePath { text: text.clone() }
+}
+
+pub fn FolderPath.parse(text: str) -> FolderPath fails { PathRefused } {
+    if text.len == 0 { return FolderPath.root() }
+    check_segments(text)?
+    FolderPath { text: text.clone() }
+}
+
+pub fn FolderPath.root() -> FolderPath { FolderPath { text: "" } }
+
+pub fn FolderPath.is_root(f: FolderPath) -> bool { f.text.len == 0 }
+
+priv fn last_segment(text: str) -> u64 {
+    std.text.rskip_bytes(text, text.len) { b => b != '/' }
+}
+
+pub fn NotePath.text(p: NotePath) -> view str { p.text }
+pub fn FolderPath.text(f: FolderPath) -> view str { f.text }
+
+/// The file name with its `.md`.
+pub fn NotePath.file_name(p: NotePath) -> view str { p.text[last_segment(p.text)..p.text.len] }
+
+/// The name a person sees and types in a link: no folder, no `.md`.
+pub fn NotePath.title(p: NotePath) -> view str { p.text[last_segment(p.text)..p.text.len - 3] }
+
+/// The path without `.md`, as a wiki link writes it.
+pub fn NotePath.link_text(p: NotePath) -> view str { p.text[0..p.text.len - 3] }
+
+pub fn NotePath.folder(p: NotePath) -> FolderPath {
+    let at = last_segment(p.text)
+    FolderPath { text: if at == 0 { "" } else { p.text[0..at - 1].clone() } }
+}
+
+pub fn FolderPath.name(f: FolderPath) -> view str { f.text[last_segment(f.text)..f.text.len] }
+
+pub fn FolderPath.parent(f: FolderPath) -> FolderPath {
+    let at = last_segment(f.text)
+    FolderPath { text: if at == 0 { "" } else { f.text[0..at - 1].clone() } }
+}
+
+priv fn FolderPath.child_text(f: FolderPath, name: view str) -> str {
+    if f.is_root() { name.to_owned() } else { "${f.text}/${name}" }
+}
+
+/// The folder `name` directly inside `f`. `name` is one segment.
+pub fn FolderPath.child(f: FolderPath, name: str) -> FolderPath fails { PathRefused } {
+    if std.text.contains(name, "/") { fail .Escapes }
+    if name.len == 0 { fail .Empty }
+    FolderPath.parse(f.child_text(name))?
+}
+
+/// The note called `title` directly inside `f`.
+pub fn FolderPath.note(f: FolderPath, title: str) -> NotePath fails { PathRefused } {
+    if std.text.contains(title, "/") { fail .Escapes }
+    if title.len == 0 { fail .Empty }
+    NotePath.parse(f.child_text("${title}.md"))?
+}
+
+/// True for `f` itself and anything below it.
+pub fn FolderPath.holds(f: FolderPath, path: str) -> bool {
+    f.is_root() || path == f.text || (std.text.starts_with(path, f.text) && path.byte(f.text.len) == '/')
+}
+
+/// Where `path`, inside `from`, lands when `from` becomes `to`.
+pub fn rebase(path: str, from: FolderPath, to: FolderPath) -> str {
+    let rest = if from.is_root() { path } else { path[from.text.len + 1..path.len] }
+    to.child_text(rest)
+}
+
+/// Resolves a relative link path against the folder of the note that holds it. A leading `/`
+/// means the vault root. Fails when the path climbs out of the vault.
+pub fn resolve(from: FolderPath, relative: str) -> str fails { PathRefused } {
+    let parts: Vec<str> = []
+    let rest = relative.clone()
+    if std.text.starts_with(relative, "/") {
+        rest = relative[1..relative.len].clone()
+    } else if !from.is_root() {
+        parts = std.text.split(from.text, "/")
+    }
+    for part in std.text.split_views(rest, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { fail .Escapes }
+            parts.truncate(parts.len() - 1)
+            continue
+        }
+        parts.push(part.to_owned())
+    }
+    if parts.is_empty() { fail .Empty }
+    std.text.join(parts, "/")
+}
+
+/// The shortest relative path from folder `from` to the vault path `to`.
+pub fn relative(from: FolderPath, to: str) -> str {
+    let here: Vec<str> = if from.is_root() { [] } else { std.text.split(from.text, "/") }
+    let there = std.text.split(to, "/")
+    let shared: u64 = 0
+    while shared < here.len() && shared + 1 < there.len() && here[shared] == there[shared] { shared += 1 }
+    let out = ""
+    for _ in shared..here.len() { out.push("../") }
+    for i in shared..there.len() {
+        if i > shared { out.push("/") }
+        out.push(there[i])
+    }
+    out
+}
+
+priv fn decompose_into(mut out: Vec<std.text.Char>, c: std.text.Char) {
+    match std.text.decompose(c) {
+        .Some(.Pair(a, b)) => {
+            decompose_into(mut out, a)
+            decompose_into(mut out, b)
+        }
+        .Some(.Single(a)) => decompose_into(mut out, a),
+        .None => out.push(std.text.lower_char(c)),
+    }
+}
+
+/// `s` as lowercase, fully decomposed scalars with combining marks in canonical order.
+priv fn folded(s: view str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in s.chars() {
+        decompose_into(mut out, c)
+        // Marks sort by class and never move across a base letter.
+        let i = out.len()
+        while i >= 2 {
+            let class = std.text.combining_class(out[i - 1])
+            if class == 0 || std.text.combining_class(out[i - 2]) <= class { break }
+            out.swap(i - 1, i - 2)
+            i -= 1
+        }
+    }
+    out
+}
+
+/// The key two names share when they differ only by case or by composed and decomposed accents.
+pub fn fold(s: view str) -> str {
+    if std.text.is_ascii(s) { return std.text.ascii_lower_str(s.to_owned()) }
+    let out = std.text.Builder.with_capacity(s.len + 8)
+    for c in folded(s) { out.push_char(c) }
+    out.finish()
+}
+
+/// A sort key: `fold` without accents, so `École` files under E.
+pub fn sort_key(s: view str) -> str {
+    if std.text.is_ascii(s) { return std.text.ascii_lower_str(s.to_owned()) }
+    let out = std.text.Builder.with_capacity(s.len)
+    for c in folded(s) {
+        if std.text.combining_class(c) == 0 { out.push_char(c) }
+    }
+    out.finish()
+}
+
+priv fn digits_end(s: str, at: u64) -> u64 { s.skip_bytes(at, std.text.is_ascii_digit) }
+
+/// Natural order over two `sort_key`s: runs of digits compare as numbers.
+pub fn natural_cmp(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len && j < b.len {
+        if std.text.is_ascii_digit(a.byte(i)) && std.text.is_ascii_digit(b.byte(j)) {
+            let end_a = digits_end(a, i)
+            let end_b = digits_end(b, j)
+            while i < end_a && a.byte(i) == '0' { i += 1 }
+            while j < end_b && b.byte(j) == '0' { j += 1 }
+            let size = (end_a - i).cmp(end_b - j)
+            if size != .Equal { return size }
+            while i < end_a {
+                let digit = a.byte(i).cmp(b.byte(j))
+                if digit != .Equal { return digit }
+                i += 1
+                j += 1
+            }
+        } else {
+            let order = a.byte(i).cmp(b.byte(j))
+            if order != .Equal { return order }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len - i).cmp(b.len - j)
+}

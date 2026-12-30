@@ -1,0 +1,119 @@
+namespace vein.links
+
+/// `target#heading|label` for each link, with `!` before embeds.
+priv fn seen(source: str) -> str {
+    let out: Vec<str> = []
+    for link in scan(source) {
+        let text = if link.embed { "!" } else { "" }
+        text.push(link.target)
+        if link.heading.len > 0 { text.push("#${link.heading}") }
+        text.push("|${link.label.of(source)}")
+        out.push(text)
+    }
+    std.text.join(out, "  ")
+}
+
+test "wiki links" {
+    for (source, want) in [
+        ("[[Note]]", "Note|Note"),
+        ("[[folder/Note]]", "folder/Note|folder/Note"),
+        ("[[Note|alias]]", "Note|alias"),
+        ("[[Note#Heading]]", "Note#Heading|Note#Heading"),
+        ("[[Note#Heading|alias]]", "Note#Heading|alias"),
+        ("[[ Note | alias ]]", "Note|alias"),
+        ("[[Note|]]", "Note|Note"),
+        ("[[#Heading]]", "#Heading|#Heading"),
+        ("![[Note]]", "!Note|Note"),
+        ("a [[One]] b [[Two]] c", "One|One  Two|Two"),
+        ("[[Ünïcode 日本語 🌱]]", "Ünïcode 日本語 🌱|Ünïcode 日本語 🌱"),
+        ("# Title [[Note]]", "Note|Note"),
+        ("- item [[Note]]\n  - [x] deep [[Two]]", "Note|Note  Two|Two"),
+        ("> quoted [[Note]]", "Note|Note"),
+        ("| a | b |\n|---|---|\n| [[Note\\|alias]] | [[Two]] |", "Note|alias  Two|Two"),
+        ("*[[Note]]*", "Note|Note"),
+        ("[[Note.md]]", "Note.md|Note.md"),
+        ("[[A|the `code` name]]", "A|the `code` name"),
+        ("<div>[[Note]]</div>", "Note|Note"),
+    ] {
+        assert seen(source) == want
+    }
+}
+
+test "text that is not a link" {
+    for source in [
+        "[[Note", "[[Note]", "Note]]", "[[]]", "[[ ]]", "[[|alias]]", "[[#]]", "[[two\nlines]]",
+        "`[[Note]]`", "`` a ` [[Note]] ``", "```\n[[Note]]\n```", "~~~md\n[[Note]]\n~~~", "```\n[[Note]]",
+        "> ```\n> [[Note]]\n> ```", "- ```\n  [[Note]]\n  ```", "    [[Note]]", "\\[[Note]]", "`[a](b.md)`",
+        "[a](https://example.com/b.md)", "[a] (b.md)", "[a](b.md", "mailto:a@b.md", "[a](mailto:a@b.md)",
+        "[a](#heading)", "[a](//host/b.md)", "[a]()", "[a](?q=1)",
+    ] {
+        assert seen(source) == ""
+    }
+}
+
+test "broken brackets do not hide the links after them" {
+    for (source, want) in [
+        ("[[Broken and [[Note]]", "Note|Note"),
+        ("[[Broken] then [[Note]]", "Note|Note"),
+        ("[[Broken\n[[Note]]", "Note|Note"),
+        ("[ [[Note]]", "Note|Note"),
+        ("` unclosed [[Note]]", "Note|Note"),
+        ("``` not a fence ``` [[Note]]", "Note|Note"),
+        ("[[[Note]]]", "Note|Note"),
+        ("\\\\[[Note]]", "Note|Note"),
+        ("!\\[[x]] [[Note]]", "Note|Note"),
+    ] {
+        assert seen(source) == want
+    }
+}
+
+test "Markdown links to files" {
+    for (source, want) in [
+        ("[a](b.md)", "b.md|a"),
+        ("[a](../x/b%20c.md)", "../x/b c.md|a"),
+        ("[a](<b c.md>)", "b c.md|a"),
+        ("[a](b.md#Part%20two)", "b.md#Part two|a"),
+        ("[a](b.md \"title\")", "b.md|a"),
+        ("[a](b(1).md)", "b(1).md|a"),
+        ("[a](b\\(1.md)", "b(1.md|a"),
+        ("[a](caf%C3%A9.md)", "café.md|a"),
+        ("[a](100%.md)", "100%.md|a"),
+        ("[a](B.MD)", "B.MD|a"),
+        ("[a [b] c](d.md)", "d.md|a [b] c"),
+        ("[](d.md)", "d.md|"),
+        ("[a [b](in.md) c](out.md)", "in.md|b"),
+        ("[a [b](https://x.y) c](out.md)", ""),
+        ("[![alt](pic.png)](d.md)", "d.md|![alt](pic.png)  !pic.png|alt"),
+        ("![alt](a/pic.png)", "!a/pic.png|alt"),
+        ("[a](doc.pdf?page=2#x)", "doc.pdf#x|a"),
+        ("[a](why?.md)", "why?.md|a"),
+        ("[see][ref]\n\n[ref]: far/away.md \"T\"\n", "far/away.md|ref"),
+    ] {
+        assert seen(source) == want
+    }
+}
+
+test "frontmatter is YAML but its links count" {
+    let source = "---\nup: \"[[Parent]]\"\n---\n# T\n[[Child]]\n"
+    assert seen(source) == "Parent|Parent  Child|Child"
+    let .Some(front) = frontmatter(source) else { assert false; return }
+    assert front.body.of(source) == "up: \"[[Parent]]\"\n"
+    assert frontmatter("---\nnever closed\n") is .None
+    assert frontmatter("\n---\na\n---\n") is .None
+}
+
+test "path spans name exactly the bytes a rename rewrites, whatever the container or line ending" {
+    let source = "\u{feff}one\r\n\r\n> a [[ Földer/Note #H|x]] b\r\n> [t](p%20q.md#H)\r\n\r\n| c |\r\n|---|\r\n| ![[Cell\\|y]] |\r\n\r\n[r]: <s t.md>\r\n"
+    let paths = [link.path.of(source) for link in scan(source)]
+    assert paths == ["Földer/Note", "p%20q.md", "Cell", "s t.md"]
+    let wholes = [link.span.of(source) for link in scan(source)]
+    assert wholes == ["[[ Földer/Note #H|x]]", "[t](p%20q.md#H)", "![[Cell\\|y]]", "[r]: <s t.md>"]
+}
+
+test "hostile input stays linear" {
+    let brackets = std.text.repeat("[", 20_000)
+    assert scan(brackets).is_empty()
+    assert scan(std.text.repeat("[a](", 5_000)).is_empty()
+    assert scan(std.text.repeat("[[a", 5_000)).is_empty()
+    assert scan(std.text.repeat("`a``b", 5_000)).is_empty()
+}

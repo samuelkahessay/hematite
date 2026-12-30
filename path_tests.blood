@@ -1,0 +1,83 @@
+namespace vein.path
+
+priv fn refused(text: str) -> Option<PathRefused> {
+    try {
+        NotePath.parse(text)?
+        .None
+    } catch { why => .Some(why) }
+}
+
+test "a note path cannot name anything outside the vault" {
+    for (text, why) in [
+        ("", PathRefused.Empty),
+        ("/etc/hosts.md", .Absolute),
+        ("../up.md", .Escapes),
+        ("a/../../up.md", .Escapes),
+        ("a/./b.md", .Escapes),
+        ("a//b.md", .Empty),
+        ("a/", .Empty),
+        (".trash/old.md", .Hidden),
+        ("a/.hidden.md", .Hidden),
+        ("a/b.txt", .NotNote),
+        ("a/.md", .Hidden),
+        ("a\0b.md", .Escapes),
+    ] {
+        assert refused(text) == .Some(why)
+    }
+    assert NotePath.parse("a b/Ünïcode (1).MD")?.title() == "Ünïcode (1)"
+}
+
+test "a typed name stays one segment" {
+    let garden = FolderPath.parse("garden")?
+    assert garden.note("Soil")?.text() == "garden/Soil.md"
+    assert FolderPath.root().child("garden")? == garden
+    for name in ["../Soil", "a/b", ".hidden", "", ".."] {
+        let note = try { garden.note(name)?; Option<PathRefused>.None } catch { why => .Some(why) }
+        assert note is .Some(_)
+        let folder = try { garden.child(name)?; Option<PathRefused>.None } catch { why => .Some(why) }
+        assert folder is .Some(_)
+    }
+}
+
+test "relative links resolve against the note's folder and never climb out" {
+    let deep = FolderPath.parse("a/b")?
+    assert resolve(deep, "x.md")? == "a/b/x.md"
+    assert resolve(deep, "./x.md")? == "a/b/x.md"
+    assert resolve(deep, "../../x.md")? == "x.md"
+    assert resolve(deep, "/top/x.md")? == "top/x.md"
+    let climbed = try { resolve(deep, "../../../x.md")?; false } catch { why => why == .Escapes }
+    assert climbed
+}
+
+test "relative writes the shortest way from a folder to a file" {
+    let deep = FolderPath.parse("a/b")?
+    assert relative(deep, "a/b/x.md") == "x.md"
+    assert relative(deep, "a/x.md") == "../x.md"
+    assert relative(deep, "c/x.md") == "../../c/x.md"
+    assert relative(FolderPath.root(), "c/x.md") == "c/x.md"
+    // A file that shares the folder's name is not inside it.
+    assert relative(deep, "a/b.md") == "../b.md"
+}
+
+test "folding ignores case and how accents are composed" {
+    assert fold("Café") == fold("CAFE\u{301}")
+    assert fold("Ệ") == fold("e\u{323}\u{302}")
+    assert fold("e\u{302}\u{323}") == fold("e\u{323}\u{302}")
+    assert fold("한글") == fold("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}")
+    assert fold("Cafe") != fold("Café")
+}
+
+test "natural order counts digits and files accents under their letter" {
+    let names = ["Note 10", "note 2", "École", "Zebra", "Ezra", "note 02b", "Alpha", "note"]
+    let keys = [sort_key(n) for n in names]
+    keys.sort_by(natural_cmp)
+    assert keys == ["alpha", "ecole", "ezra", "note", "note 2", "note 02b", "note 10", "zebra"]
+}
+
+test "rebase moves a path with its folder" {
+    let from = FolderPath.parse("a/b")?
+    assert from.holds("a/b/c.md")
+    assert !from.holds("a/bc.md")
+    assert rebase("a/b/c/d.md", from, FolderPath.parse("z")?) == "z/c/d.md"
+    assert rebase("a/b/c.md", from, FolderPath.root()) == "c.md"
+}
