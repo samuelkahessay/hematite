@@ -182,6 +182,22 @@ priv fn find_relative(notes: Names, files: Names, folder: vein.path.FolderPath, 
     miss
 }
 
+/// The note that would satisfy a missing link: where it says, or the vault root for a bare name.
+/// `.None` when the link names a place outside the vault or a name no note can have.
+pub fn missing_path(from: vein.path.NotePath, link: vein.links.Link) -> Option<vein.path.NotePath> {
+    let path = if link.style is .Wiki {
+        let start = if std.text.starts_with(link.target, "/") { 1 } else { 0 }
+        "${without_md(link.target[start..link.target.len].clone())}.md"
+    } else {
+        let .Some(path) = vein.path.resolve(from.folder(), link.target) else { return .None }
+        path
+    }
+    match try vein.path.NotePath.parse(path) {
+        .Ok(note) => .Some(note),
+        .Err(_) => .None,
+    }
+}
+
 /// Each distinct link as vault paths, sorted. A missing target is `?` and the name as typed.
 /// Links from a note to itself are left out.
 pub fn Index.edges(ix: Index) -> Vec<(str, str)> {

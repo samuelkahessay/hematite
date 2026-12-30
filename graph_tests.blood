@@ -1,0 +1,123 @@
+namespace vein.graph
+
+priv fn index_of(files: Vec<(str, str)>) -> vein.index.Index fails { vein.path.PathRefused } {
+    let notes = [vein.index.Note.new(vein.path.NotePath.parse(file.0)?, .Some(file.1.clone())) for file in files]
+    vein.index.Index.new(notes, [])
+}
+
+/// `n` notes: each links to an earlier one, every fifth also to a hub, every seventh to a missing note.
+pub fn sample(n: u64) -> vein.index.Index fails { vein.path.PathRefused } {
+    let files: Vec<(str, str)> = []
+    for i in 0..n {
+        let text = "[[Note ${i / 3}]]"
+        if i % 5 == 0 { text.push(" [[Note 0]]") }
+        if i % 7 == 0 { text.push(" [[Missing ${i % 21}]]") }
+        files.push(("area ${i % 9}/Note $i.md", text))
+    }
+    index_of(files)?
+}
+
+test "nodes are notes plus each missing note once, sized by their links" {
+    let g = Graph.whole(index_of([
+        ("a.md", "[[b]] [[B|again]] [[Ghost]] [[a]]"), ("b.md", "[[a]] [[ghost]] [g](Ghost.md)"), ("alone.md", ""),
+    ])?)
+    let nodes = [(n.title.clone(), n.missing, n.degree) for n in g.nodes]
+    assert nodes == [("a", false, 2), ("alone", false, 0), ("b", false, 2), ("Ghost", true, 2)]
+    assert g.edges.len() == 3
+    assert radius(9) > radius(1)
+}
+
+test "the layout is the same every time and comes to rest" {
+    let a = Graph.whole(sample(120)?)
+    let b = Graph.whole(sample(120)?)
+    let steps = a.settle()
+    assert steps > 50 && steps < 600
+    assert !a.is_moving()
+    assert b.settle() == steps
+    assert a.x == b.x && a.y == b.y
+    for i in 0..a.nodes.len() { assert std.f32.is_finite(a.x[i]) && std.f32.is_finite(a.y[i]) }
+    let still = a.x.clone()
+    a.step()
+    assert a.x == still
+}
+
+test "linked notes end up closer than unlinked ones, and none overlap" {
+    let g = Graph.whole(sample(120)?)
+    let _ = g.settle()
+    let linked: f32 = 0.0
+    for e in g.edges { linked += distance(g, e.a, e.b) / g.edges.len().to_f32() }
+    let all: f32 = 0.0
+    let closest: f32 = 1.0e9
+    let pairs: f32 = 0.0
+    for i in 0..g.nodes.len() {
+        for j in 0..i {
+            all += distance(g, i, j)
+            pairs += 1.0
+            closest = std.f32.min(closest, distance(g, i, j))
+        }
+    }
+    assert linked * 2.0 < all / pairs
+    assert closest > 4.0
+}
+
+priv fn distance(g: Graph, a: u64, b: u64) -> f32 {
+    let (dx, dy) = (g.x[a] - g.x[b], g.y[a] - g.y[b])
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+test "a held node follows the pointer and its neighbours come along" {
+    let g = Graph.whole(index_of([("a.md", "[[b]]"), ("b.md", ""), ("c.md", "")])?)
+    let _ = g.settle()
+    g.hold = .Some(Hold { node: 0, at: Point { x: 400.0, y: 0.0 } })
+    for _ in 0..200 { g.step() }
+    assert g.x[0] == 400.0 && g.y[0] == 0.0
+    assert g.is_moving()
+    assert distance(g, 0, 1) < 150.0
+    g.hold = .None
+    let _ = g.settle()
+    assert g.x[0] < 400.0
+}
+
+test "the local graph is the note, its neighbours, and the links among them" {
+    let whole = Graph.whole(index_of([("a.md", "[[b]] [[c]]"), ("b.md", "[[c]] [[far]]"), ("c.md", ""), ("far.md", "[[gone]]")])?)
+    let g = Graph.around(whole, vein.path.NotePath.parse("a.md")?)
+    assert [n.title.clone() for n in g.nodes] == ["a", "b", "c"]
+    assert g.edges.len() == 3
+    assert Graph.around(whole, vein.path.NotePath.parse("nope.md")?).nodes.is_empty()
+}
+
+test "a changed vault keeps nodes where they were" {
+    let old = Graph.whole(index_of([("a.md", "[[b]]"), ("b.md", "")])?)
+    let _ = old.settle()
+    let same = Graph.whole(index_of([("a.md", "more [[b]]"), ("b.md", "")])?)
+    same.carry(old)
+    assert !same.is_moving() && same.x == old.x
+    let grown = Graph.whole(index_of([("a.md", "[[b]]"), ("aa.md", "[[b]]"), ("b.md", "")])?)
+    grown.carry(old)
+    assert grown.is_moving() && grown.x[0] == old.x[0] && grown.x[2] == old.x[1]
+}
+
+test "zooming keeps the point under the cursor" {
+    let size = Size { w: 800.0, h: 600.0 }
+    let c = Camera { x: 12.0, y: -7.0, zoom: 0.8 }
+    let cursor = Point { x: 650.0, y: 90.0 }
+    let before = c.to_graph(size, cursor)
+    let after = c.zoom_at(size, cursor, 1.7).to_graph(size, cursor)
+    assert std.f32.abs(before.x - after.x) < 0.01 && std.f32.abs(before.y - after.y) < 0.01
+    let there = c.to_view(size, c.to_graph(size, cursor))
+    assert std.f32.abs(there.x - cursor.x) < 0.01 && std.f32.abs(there.y - cursor.y) < 0.01
+    assert c.zoom_at(size, cursor, 1.0e9).zoom < 100.0
+}
+
+test "fit shows every node and hit finds the one under the pointer" {
+    let g = Graph.whole(sample(600)?)
+    let _ = g.settle()
+    let size = Size { w: 900.0, h: 700.0 }
+    let c = Camera.fit(g, size)
+    for i in 0..g.nodes.len() {
+        let at = c.to_view(size, Point { x: g.x[i], y: g.y[i] })
+        assert at.x >= 0.0 && at.x <= size.w && at.y >= 0.0 && at.y <= size.h
+        assert g.hit(c, size, at) == .Some(i)
+    }
+    assert g.hit(c, size, Point { x: -50.0, y: -50.0 }) is .None
+}

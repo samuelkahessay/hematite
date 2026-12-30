@@ -1,0 +1,311 @@
+/// The link graph as something to look at: nodes, a force layout that cools to rest, and a camera.
+/// Pure and deterministic. The same vault always settles into the same picture.
+namespace vein.graph
+
+pub struct Node {
+    /// The folded path of the note, whether or not it exists, so a node keeps its place when the
+    /// vault changes around it.
+    priv key: str
+    pub title: str
+    pub missing: bool
+    /// What a click opens, or creates when missing. `.None` when no note could satisfy the link.
+    pub path: Option<vein.path.NotePath>
+    /// How many other nodes it is linked with.
+    pub degree: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Edge {
+    pub a: u64
+    pub b: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+/// A node held by the pointer.
+@derive(Copy)
+pub struct Hold {
+    pub node: u64
+    pub at: Point
+}
+
+pub struct Graph {
+    pub nodes: Vec<Node>
+    pub edges: Vec<Edge>
+    pub x: Vec<f32>
+    pub y: Vec<f32>
+    priv vx: Vec<f32>
+    priv vy: Vec<f32>
+    /// How strongly forces still act. The layout rests at zero.
+    priv heat: f32
+    pub hold: Option<Hold>
+}
+
+priv const COOLING: f32 = 0.0228
+priv const REST: f32 = 0.005
+priv const HOLD_HEAT: f32 = 0.3
+priv const LINK_LENGTH: f32 = 46.0
+priv const CHARGE: f32 = 150.0
+priv const GRAVITY: f32 = 0.035
+priv const DRAG: f32 = 0.6
+
+pub fn Graph.empty() -> Graph { Graph.place([], []) }
+
+/// Seeds nodes on a sunflower spiral, in order, so the layout needs no randomness.
+priv fn Graph.place(move nodes: Vec<Node>, move edges: Vec<Edge>) -> Graph {
+    let g = Graph { nodes, edges, x: [], y: [], vx: [], vy: [], heat: 1.0, hold: .None }
+    for i in 0..g.nodes.len() {
+        let r = 12.0 * std.f32.sqrt(i.to_f32() + 0.5)
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.399_963)
+        g.x.push(r * cos)
+        g.y.push(r * sin)
+        g.vx.push(0.0)
+        g.vy.push(0.0)
+    }
+    g
+}
+
+/// The whole vault: every note, and one node for each missing note something links to.
+pub fn Graph.whole(ix: vein.index.Index) -> Graph {
+    let nodes: Vec<Node> = []
+    let ids: Map<str, u64> = Map.new()
+    for note in ix.notes {
+        let key = vein.path.fold(note.path.text().to_owned())
+        ids.insert(key.clone(), nodes.len())
+        nodes.push(Node { key, title: note.path.title().to_owned(), missing: false, path: .Some(note.path.clone()) })
+    }
+    let edges: Vec<Edge> = []
+    let seen: Set<(u64, u64)> = Set.new()
+    for from in 0..ix.notes.len() {
+        for i in 0..ix.targets[from].len() {
+            let to = match ix.targets[from][i] {
+                .Note(id) => id,
+                .Missing => {
+                    let link = ix.notes[from].links[i]
+                    let path = vein.index.missing_path(ix.notes[from].path, link)
+                    let key = if path is .Some(p) { vein.path.fold(p.text().to_owned()) } else { "?${vein.path.fold(link.target)}" }
+                    if ids.get_view_str(key) is .Some(id) { id } else {
+                        ids.insert(key.clone(), nodes.len())
+                        nodes.push(Node { key, title: if path is .Some(p) { p.title().to_owned() } else { link.target.clone() }, missing: true, path })
+                        nodes.len() - 1
+                    }
+                }
+                .File(_) | .Nothing => continue,
+            }
+            let pair = (std.num.min(from, to), std.num.max(from, to))
+            if from == to || seen.contains(pair) { continue }
+            seen.insert(pair)
+            edges.push(Edge { a: pair.0, b: pair.1 })
+            nodes[from].degree += 1
+            nodes[to].degree += 1
+        }
+    }
+    Graph.place(nodes, edges)
+}
+
+/// The note at `path`, its neighbours, and the links among them.
+pub fn Graph.around(whole: Graph, path: vein.path.NotePath) -> Graph {
+    let .Some(center) = whole.find(path) else { return Graph.empty() }
+    let near = whole.neighbours(center)
+    let ids: Vec<Option<u64>> = [.None for _ in 0..whole.nodes.len()]
+    let nodes: Vec<Node> = []
+    for i in 0..whole.nodes.len() {
+        if i == center || near[i] {
+            ids[i] = .Some(nodes.len())
+            nodes.push(whole.nodes[i].clone())
+        }
+    }
+    let edges: Vec<Edge> = []
+    for edge in whole.edges {
+        if ids[edge.a] is .Some(a) && ids[edge.b] is .Some(b) { edges.push(Edge { a, b }) }
+    }
+    Graph.place(nodes, edges)
+}
+
+pub fn Graph.find(g: Graph, path: vein.path.NotePath) -> Option<u64> {
+    g.nodes.find_index({ n => n.path is .Some(p) && p == path })
+}
+
+/// For each node, whether an edge joins it to `node`.
+pub fn Graph.neighbours(g: Graph, node: u64) -> Vec<bool> {
+    let out = [false for _ in 0..g.nodes.len()]
+    for edge in g.edges {
+        if edge.a == node { out[edge.b] = true }
+        if edge.b == node { out[edge.a] = true }
+    }
+    out
+}
+
+/// Moves nodes that were already in `old` to where they were. Only a graph whose shape changed
+/// warms up again.
+pub fn Graph.carry(mut g: Graph, old: Graph) {
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..old.nodes.len() { ids.insert(old.nodes[i].key.clone(), i) }
+    let kept: u64 = 0
+    for i in 0..g.nodes.len() {
+        if ids.get_view_str(g.nodes[i].key) is .Some(from) {
+            g.x[i] = old.x[from]
+            g.y[i] = old.y[from]
+            kept += 1
+        }
+    }
+    if kept == 0 { return }
+    let same = kept == g.nodes.len() && kept == old.nodes.len() && g.edges == old.edges
+    g.heat = if same { old.heat } else { std.f32.max(old.heat, HOLD_HEAT) }
+}
+
+pub fn Graph.is_moving(g: Graph) -> bool { g.nodes.len() > 0 && (g.heat > 0.0 || g.hold is .Some(_)) }
+
+/// Advances the layout by one fixed step.
+pub fn Graph.step(mut g: Graph) {
+    if !g.is_moving() { return }
+    let goal: f32 = if g.hold is .Some(_) { HOLD_HEAT } else { 0.0 }
+    g.heat += (goal - g.heat) * COOLING
+    if g.heat < REST && g.hold is .None {
+        g.heat = 0.0
+        return
+    }
+    g.pull()
+    push(g.x.view_of(), g.y.view_of(), mut g.vx, mut g.vy, CHARGE * g.heat)
+    for i in 0..g.nodes.len() {
+        g.vx[i] = (g.vx[i] - g.x[i] * GRAVITY * g.heat) * DRAG
+        g.vy[i] = (g.vy[i] - g.y[i] * GRAVITY * g.heat) * DRAG
+        g.x[i] += g.vx[i]
+        g.y[i] += g.vy[i]
+    }
+    if g.hold is .Some(hold) {
+        g.x[hold.node] = hold.at.x
+        g.y[hold.node] = hold.at.y
+        g.vx[hold.node] = 0.0
+        g.vy[hold.node] = 0.0
+    }
+}
+
+/// Edges act as springs. The end with fewer links moves more, so hubs stay calm.
+priv fn Graph.pull(mut g: Graph) {
+    for edge in g.edges {
+        let (a, b) = (edge.a, edge.b)
+        let dx = g.x[b] + g.vx[b] - g.x[a] - g.vx[a]
+        let dy = g.y[b] + g.vy[b] - g.y[a] - g.vy[a]
+        let length = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+        let links_a = g.nodes[a].degree.to_f32()
+        let links_b = g.nodes[b].degree.to_f32()
+        let k = (length - LINK_LENGTH) / length * g.heat / std.f32.min(links_a, links_b)
+        let share = links_a / (links_a + links_b)
+        g.vx[b] -= dx * k * share
+        g.vy[b] -= dy * k * share
+        g.vx[a] += dx * k * (1.0 - share)
+        g.vy[a] += dy * k * (1.0 - share)
+    }
+}
+
+/// Every pair pushes apart, weaker with distance.
+priv fn push(x: [f32], y: [f32], mut vx: Vec<f32>, mut vy: Vec<f32>, charge: f32) {
+    for i in 0..x.len {
+        let (xi, yi) = (x[i], y[i])
+        let fx: f32 = 0.0
+        let fy: f32 = 0.0
+        for j in 0..x.len {
+            let dx = xi - x[j]
+            let dy = yi - y[j]
+            // The constant keeps close pairs from exploding and makes a node's push on itself zero.
+            let k = charge / (dx * dx + dy * dy + 30.0)
+            fx += dx * k
+            fy += dy * k
+        }
+        vx[i] += fx
+        vy[i] += fy
+    }
+}
+
+/// Runs the layout until it rests, and says how many steps that took.
+pub fn Graph.settle(mut g: Graph) -> u64 {
+    let steps: u64 = 0
+    while g.is_moving() {
+        g.step()
+        steps += 1
+    }
+    steps
+}
+
+/// A node's radius in graph units. It grows with the number of links.
+pub fn radius(degree: u64) -> f32 { std.f32.min(3.2 + 1.7 * std.f32.sqrt(degree.to_f32()), 18.0) }
+
+/// Which part of the graph a view of `w` by `h` points shows.
+@derive(Copy, Eq, Show)
+pub struct Camera {
+    /// The graph point in the middle of the view.
+    pub x: f32
+    pub y: f32
+    pub zoom: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub w: f32
+    pub h: f32
+}
+
+priv const MIN_ZOOM: f32 = 0.05
+priv const MAX_ZOOM: f32 = 6.0
+priv const MARGIN: f32 = 48.0
+
+/// The camera that shows all of `g`.
+pub fn Camera.fit(g: Graph, size: Size) -> Camera {
+    if g.nodes.is_empty() { return Camera { x: 0.0, y: 0.0, zoom: 1.0 } }
+    let (left, right) = (g.x[0], g.x[0])
+    let (top, bottom) = (g.y[0], g.y[0])
+    for i in 0..g.nodes.len() {
+        left = std.f32.min(left, g.x[i])
+        right = std.f32.max(right, g.x[i])
+        top = std.f32.min(top, g.y[i])
+        bottom = std.f32.max(bottom, g.y[i])
+    }
+    let zoom = std.f32.min(
+        std.f32.max(size.w - 2.0 * MARGIN, 40.0) / std.f32.max(right - left, 1.0),
+        std.f32.max(size.h - 2.0 * MARGIN, 40.0) / std.f32.max(bottom - top, 1.0),
+    )
+    Camera { x: (left + right) / 2.0, y: (top + bottom) / 2.0, zoom: std.f32.clamp(zoom, MIN_ZOOM, 1.8) }
+}
+
+pub fn Camera.to_view(c: Camera, size: Size, p: Point) -> Point {
+    Point { x: (p.x - c.x) * c.zoom + size.w / 2.0, y: (p.y - c.y) * c.zoom + size.h / 2.0 }
+}
+
+pub fn Camera.to_graph(c: Camera, size: Size, p: Point) -> Point {
+    Point { x: (p.x - size.w / 2.0) / c.zoom + c.x, y: (p.y - size.h / 2.0) / c.zoom + c.y }
+}
+
+/// Zooms by `factor`, keeping the graph point under `cursor` where it is.
+pub fn Camera.zoom_at(c: Camera, size: Size, cursor: Point, factor: f32) -> Camera {
+    let zoom = std.f32.clamp(c.zoom * factor, MIN_ZOOM, MAX_ZOOM)
+    let under = c.to_graph(size, cursor)
+    Camera { x: under.x - (cursor.x - size.w / 2.0) / zoom, y: under.y - (cursor.y - size.h / 2.0) / zoom, zoom }
+}
+
+/// Moves the view by a drag or scroll of `dx`, `dy` points.
+pub fn Camera.pan(c: Camera, dx: f32, dy: f32) -> Camera { Camera { x: c.x - dx / c.zoom, y: c.y - dy / c.zoom, ..c } }
+
+/// How big a node looks, in points.
+pub fn Camera.dot(c: Camera, degree: u64) -> f32 { std.f32.max(radius(degree) * c.zoom, 1.8) }
+
+/// The node nearest to the pointer, within reach of its dot.
+pub fn Graph.hit(g: Graph, c: Camera, size: Size, pointer: Point) -> Option<u64> {
+    let best: Option<u64> = .None
+    let nearest: f32 = 1.0e12
+    for i in 0..g.nodes.len() {
+        let at = c.to_view(size, Point { x: g.x[i], y: g.y[i] })
+        let (dx, dy) = (at.x - pointer.x, at.y - pointer.y)
+        let reach = c.dot(g.nodes[i].degree) + 5.0
+        let distance = dx * dx + dy * dy
+        if distance <= reach * reach && distance < nearest {
+            best = .Some(i)
+            nearest = distance
+        }
+    }
+    best
+}
