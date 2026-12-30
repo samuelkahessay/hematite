@@ -14,7 +14,7 @@ pub fn sample(n: u64) -> hematite.index.Index fails { hematite.path.PathRefused 
 }
 
 /// Draws the graph of `n` notes while it settles, off screen but with the real renderer.
-priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, ui.WindowHost, ui.desktop.Host } fails { hematite.path.PathRefused, std.sys.IoError } {
+priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, ui.WindowHost, ui.desktop.Host } fails { hematite.path.PathRefused, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("hematite-bench")?
     defer temp.close_quiet()
     let root = temp.path()
@@ -44,7 +44,7 @@ priv fn frames(n: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys
     std.sys.Stdio.write_out("$n notes: opened in ${(loaded - start) / 1_000_000} ms, $count frames, ${took / std.num.max(count, 1) / 1000} us per frame, layout included\n")?
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { hematite.path.PathRefused, std.sys.IoError } {
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { hematite.path.PathRefused, std.sys.IoError } {
     for n in [600u64, 2000, 5000] {
         let g = hematite.graph.Graph.whole(sample(n)?)
         let steps: u64 = if n == 600 { 1000 } else { 40 }

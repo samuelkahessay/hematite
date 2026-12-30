@@ -53,7 +53,7 @@ priv fn shell(s: hematite.app.State, frame: Option<hematite.session.Frame>, mut 
 }
 
 /// Applies `msg`, doing the clipboard's part here because it needs the window.
-priv fn update(mut s: hematite.app.State, move msg: hematite.app.Msg, mut cmds: ui.Cmds<hematite.app.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+priv fn update(mut s: hematite.app.State, move msg: hematite.app.Msg, mut cmds: ui.Cmds<hematite.app.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     match msg {
         .Copy { cut, top } => if s.doc is .Some(doc) {
             let text = doc.editor.selected()
@@ -65,13 +65,13 @@ priv fn update(mut s: hematite.app.State, move msg: hematite.app.Msg, mut cmds: 
     }
 }
 
-pub fn send(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, move msg: hematite.app.Msg) needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+pub fn send(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, move msg: hematite.app.Msg) needs { ui.WindowHost, std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     let host = r.window_handle(ui.app.MAIN)
     let _ = r.send(mut s, ui.app.MAIN, msg, { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) })
 }
 
 /// Handles waiting input and draws. Returns false once the app has quit. The window opens at `frame`.
-pub fn turn(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, frame: Option<hematite.session.Frame> = .None) -> bool needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
+pub fn turn(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite.app.State, frame: Option<hematite.session.Frame> = .None) -> bool needs { ui.WindowHost, std.sys.Fs, std.os.Libc, ui.desktop.Host } {
     let host = r.window_handle(ui.app.MAIN)
     let going = r.next(
         mut s,
