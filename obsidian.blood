@@ -9,6 +9,8 @@ pub const MAX_CSS_BYTES: u64 = 4_194_304
 priv const MAX_THEMES: u64 = 200
 priv const MAX_VARS: u64 = 4096
 priv const MAX_VAR_DEPTH: u64 = 16
+/// How many `var()` one colour may look up. Real themes need a few dozen at most.
+priv const MAX_LOOKUPS: u64 = 1000
 priv const MAX_EXPR_LEN: u64 = 2048
 priv const MAX_CALC_DEPTH: u64 = 16
 
@@ -524,8 +526,14 @@ priv fn find_top_comma(b: [u8], start: u64, end: u64) -> Option<u64> {
     .None
 }
 
-/// Expands all `var(--name)` and `var(--name, fallback)` calls, guarding cycles and size.
-priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, depth: u64) -> Option<str> {
+/// The variables being expanded, and how many more lookups are allowed.
+priv struct Walk {
+    visiting: Vec<str>
+    left: u64 = MAX_LOOKUPS
+}
+
+/// Expands all `var(--name)` and `var(--name, fallback)` calls, guarding cycles, size and work.
+priv fn expand_vars(vars: Map<str, str>, expr: str, mut walk: Walk, depth: u64) -> Option<str> {
     if depth > MAX_VAR_DEPTH || expr.len() > MAX_EXPR_LEN { return .None }
     let raw = std.bytes.of_str(expr)
     let b = raw.view_of()
@@ -541,22 +549,24 @@ priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, dept
             let name_end = comma ?? close
             let name = std.text.trim(expr[inner_start..name_end]).clone()
             if !std.text.starts_with(name, "--") { return .None }
-            let resolved: Option<str> = if visiting.contains(name) {
+            if walk.left == 0 { return .None }
+            walk.left -= 1
+            let resolved: Option<str> = if walk.visiting.contains(name) {
                 .None
             } else if vars.get_view(name) is .Some(val) {
-                visiting.push(name.clone())
-                let exp = expand_vars(vars, val.to_owned(), mut visiting, depth + 1)
-                visiting.truncate(visiting.len() - 1)
+                walk.visiting.push(name.clone())
+                let exp = expand_vars(vars, val.to_owned(), mut walk, depth + 1)
+                walk.visiting.truncate(walk.visiting.len() - 1)
                 exp
             } else { .None }
             let piece = match resolved {
                 .Some(v) if std.text.trim(v).len() > 0 => v,
                 _ => {
                     // A cyclic var() reference is invalid; only an undefined/empty var uses fallback.
-                    if visiting.contains(name) { return .None }
+                    if walk.visiting.contains(name) { return .None }
                     let .Some(cpos) = comma else { return .None }
                     let fb = std.text.trim(expr[cpos + 1..close]).clone()
-                    let .Some(v) = expand_vars(vars, fb, mut visiting, depth + 1) else { return .None }
+                    let .Some(v) = expand_vars(vars, fb, mut walk, depth + 1) else { return .None }
                     v
                 }
             }
@@ -980,15 +990,15 @@ priv fn merge_tier(mut dst: Map<str, str>, src: Map<str, str>) {
 
 priv fn eval_var_color(vars: Map<str, str>, name: str) -> Option<ui.Color> {
     let .Some(raw) = vars.get_view(name) else { return .None }
-    let visiting: Vec<str> = [name.clone()]
-    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut visiting, 0) else { return .None }
+    let walk = Walk { visiting: [name.clone()] }
+    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut walk, 0) else { return .None }
     parse_color(expanded, 0)
 }
 
 priv fn eval_var_number(vars: Map<str, str>, name: str) -> Option<f64> {
     let .Some(raw) = vars.get_view(name) else { return .None }
-    let visiting: Vec<str> = [name.clone()]
-    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut visiting, 0) else { return .None }
+    let walk = Walk { visiting: [name.clone()] }
+    let .Some(expanded) = expand_vars(vars, raw.to_owned(), mut walk, 0) else { return .None }
     let .Some(nv) = eval_number(expanded) else { return .None }
     .Some(if nv.unit is .Percent { nv.val / 100.0 } else { nv.val })
 }

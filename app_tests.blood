@@ -403,3 +403,27 @@ test "cancelling the theme chooser leaves the previous theme unchanged" {
         assert b.s.theme == hematite.theme.Preset.Dracula.theme()
     }
 }
+
+test "a missing Obsidian theme is mentioned once, not after every change on disk" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "one"), (".obsidian/appearance.json", "{\"cssTheme\":\"Lost\",\"theme\":\"obsidian\"}")])?
+        defer b.temp.close_quiet()
+        b.send(.PickTheme { choice: .Match })
+        assert std.text.contains(b.notice(), "Lost")
+        b.send(.Dismiss)
+        b.put("a.md", "two")?
+        b.send(.DiskChanged)
+        assert b.notice() == ""
+    }
+}
+
+test "the chooser's sample for Match Obsidian follows macOS once that is known" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "one")])?
+        defer b.temp.close_quiet()
+        b.send(.OpenThemes)
+        b.s.set_system_dark(false)
+        assert !b.s.theme_options[0].swatch.dark
+        assert b.s.theme.dark
+    }
+}

@@ -172,3 +172,34 @@ test "color-mix mixes opaque and transparent partners" {
     let faded = parse_color("color-mix(in srgb, #ffffff 40%, transparent)")
     assert faded is .Some(f) && std.f32.abs(f.a - 0.4) < 0.02
 }
+
+test "a stylesheet built to take forever is given up on" {
+    // Every level asks for the next one many times over, and each answer fails only at its end.
+    let css = ".theme-dark { --background-primary: #102030; "
+    for level in 0..15 {
+        css.push("--text-normal$level: ")
+        for _ in 0..40 { css.push("var(--text-normal${level + 1},b)") }
+        css.push("var(--none); ")
+    }
+    css.push("--text-normal15: var(--none); --text-normal: var(--text-normal0); }")
+    let res = resolve_css(scan_css(css), true)
+    assert res.found.contains("ground")
+    assert res.fallback.contains("text")
+}
+
+test "no jumble of CSS stops the reader" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let bits: Vec<str> = [
+        ".theme-dark", ":root", "body", ",", "{", "}", ";", ":", "--background-primary", "--text-normal", "--a", "--accent-h",
+        "var(", "--a", ")", "(", "calc(", "rgb(", "hsl(", "color-mix(in srgb,", "#12", "#1b2c3d", "é", "春", "\"", "'", "\\", "/*", "*/", "@media",
+        "@import", "!important", " ", "\n", "-", "+", "*", "/", "%", ".", "0", "99999999999999999999", "1e400", "red", "deg", "in ",
+    ]
+    let css = ""
+    for _ in 0..random.pick(120) { css.push(bits[random.pick(bits.len())]) }
+    let dark = random.pick(2) == 0
+    let res = resolve_css(scan_css(css), dark)
+    assert res.found.len() + res.fallback.len() == 12
+    // The same jumble where a colour is expected.
+    let _ = resolve_css(scan_css(".theme-dark{--background-primary:$css;--text-normal:#fff}"), dark)
+    let _ = parse_appearance("{\"cssTheme\":\"$css\"}")
+}
