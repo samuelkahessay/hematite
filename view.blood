@@ -113,7 +113,8 @@ priv fn sidebar(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, name: s
 
 priv fn tree_row(mut v: ui.View<hematite.app.Msg>, i: u64, row: hematite.tree.Row, open: str, t: hematite.theme.Theme) {
     let here = row.item is .Note { path } && path.text() == open
-    let style = ui.Style { radius: 5.0, bg: .Some(if here { t.raised } else { ui.Color.clear() }), hover_bg: .Some(t.raised) }
+    let hi = if t.raised == t.side { t.ground } else { t.raised }
+    let style = ui.Style { radius: 5.0, bg: .Some(if here { hi } else { ui.Color.clear() }), hover_bg: .Some(hi) }
     let pad = ui.Insets { left: 6.0 + row.depth.to_f32() * 14.0, right: 6.0 }
     v.row_ix(i, ui.Box { h: .Fixed { pt: 27.0 }, align: .Center, gap: 5.0, pad, style: v.style(style) }) { mut v =>
         match row.item {
@@ -404,7 +405,7 @@ priv fn theme_chooser(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, c
     if cursor < s.theme_options.len() {
         v.key(.Enter, ui.Mods {}, .PickTheme { choice: s.theme_options[cursor].choice.clone() })
     }
-    v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 84.0 } }) { mut v =>
+    v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 60.0 } }) { mut v =>
         v.col("card", ui.Box { w: .Fixed { pt: THEME_CARD_W }, gap: 10.0, style: v.style(card_style(t)), pad: ui.Insets.all(18.0) }) { mut v =>
             v.describe_dialog()
             v.describe_label("Theme")
@@ -413,8 +414,8 @@ priv fn theme_chooser(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, c
                 v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                 styled(mut v, "keys", "⇧⌘T", t.faint, 12.0)
             }
-            v.scroll("themes", ui.Box { w: .Fill, max_h: 440.0 }) { mut v =>
-                v.col("list", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.scroll("themes", ui.Box { w: .Fill, max_h: 464.0 }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
                     for i in 0..s.theme_options.len() {
                         let opt = s.theme_options[i]
                         if i > 0 && opt.group != s.theme_options[i - 1].group {
@@ -433,7 +434,10 @@ priv fn theme_chooser(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, c
                     }
                 }
             }
-            v.row("buttons", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line) }) })
+            v.row("buttons", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                styled(mut v, "hint", "↑↓ preview · ↵ choose", t.faint, 11.5)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                 button(mut v, "cancel", "Cancel", false, t, .Cancel)
             }
         }

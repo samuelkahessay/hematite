@@ -158,7 +158,9 @@ priv fn line(mut v: ui.View<hematite.app.Msg>, runs: Vec<hematite.page.Run>, t: 
 
 priv fn run_text(mut v: ui.View<hematite.app.Msg>, run: hematite.page.Run, t: Type, i: u64, heading: bool, theme: hematite.theme.Theme) {
     let ink = match run.goes {
-        .Nowhere => if run.look.ink is .Image || t.muted { theme.soft } else { theme.text },
+        .Nowhere => if run.look.ink is .Image {
+            if hematite.theme.contrast(theme.soft, theme.raised) >= 3.0 { theme.soft } else { theme.text }
+        } else if t.muted { theme.soft } else { theme.text },
         .Missing { .. } => theme.missing,
         .Note { .. } | .Web { .. } => theme.link,
     }

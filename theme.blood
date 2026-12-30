@@ -118,7 +118,7 @@ pub fn Preset.theme(p: Preset) -> Theme {
             on_accent: rgb(0x161618)
             link: rgb(0xe05e50)
             missing: rgb(0xdbb165)
-            danger: rgb(0xf06292)
+            danger: rgb(0xf55ca8)
             node: rgb(0xadaaa7)
             scrim: dark_scrim()
         },
@@ -135,7 +135,7 @@ pub fn Preset.theme(p: Preset) -> Theme {
             on_accent: rgb(0xfaf8f6)
             link: rgb(0xb52b20)
             missing: rgb(0x8a5a08)
-            danger: rgb(0xa8185b)
+            danger: rgb(0x9e196c)
             node: rgb(0x6b6764)
             scrim: light_scrim()
         },

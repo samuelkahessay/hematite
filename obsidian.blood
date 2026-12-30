@@ -198,8 +198,6 @@ pub fn discover(vault_root: str) -> Vec<Installed> needs { std.sys.Fs } {
     out
 }
 
-// --- CSS scanning ------------------------------------------------------------
-
 priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c }
 
 priv fn skip_ws_and_comments(b: [u8], start: u64) -> u64 {
@@ -468,8 +466,6 @@ priv fn parse_declarations(css: str, b: [u8], start: u64, flags: u8, mut sheet: 
     n
 }
 
-// --- var() expansion ---------------------------------------------------------
-
 priv fn is_ident_char(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
 }
@@ -575,8 +571,6 @@ priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, dept
     }
     try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
 }
-
-// --- calc() and numeric expressions ------------------------------------------
 
 @derive(Copy, Eq)
 priv enum Unit { None, Percent, Deg, Rad, Grad, Turn }
@@ -712,8 +706,6 @@ priv fn eval_number(text: str) -> Option<NumVal> {
     if p.at != p.b.len() { return .None }
     .Some(v)
 }
-
-// --- Colour parsing ----------------------------------------------------------
 
 priv fn hex_digit(b: u8) -> Option<u32> {
     if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) }
@@ -981,8 +973,6 @@ pub fn parse_color(expr: str, depth: u64 = 0) -> Option<ui.Color> {
         _ => .None,
     }
 }
-
-// --- Mapping Obsidian variables to Hematite Theme ----------------------------
 
 priv fn merge_tier(mut dst: Map<str, str>, src: Map<str, str>) {
     src.for_each { k, v => dst.insert(k.clone(), v.clone()) }

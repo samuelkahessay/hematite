@@ -75,8 +75,24 @@ blood build hematite.bench.main -o /tmp/hematite-bench --release && /tmp/hematit
 | ⌘G | Show or leave the graph |
 | ⌘S | Save now |
 | ⇧⌘O | Open a folder |
+| ⇧⌘T | Choose a theme |
 
 To rename, move or delete, right-click an item in the sidebar, or use the "…" button above a note. In the graph, scroll to zoom, hold Shift and scroll to pan sideways, and drag to move a note or the whole picture.
+
+## Themes
+
+Click the palette button in the top right or press `⇧⌘T` to open the theme chooser. Use the arrow keys to preview themes, press Enter or click to pick one, and press Escape or Cancel to keep the theme you had.
+
+Hematite ships with Hematite Dark (the default) and Hematite Light, plus presets based on Catppuccin, Nord, Gruvbox, Dracula, Solarized, Rosé Pine and Tokyo Night. Their sources and licences are in [THIRD-PARTY-THEMES.md](THIRD-PARTY-THEMES.md).
+
+Hematite can also use Obsidian community themes already installed in your vault under `.obsidian/themes/`:
+
+- **Match Obsidian** reads `.obsidian/appearance.json` for the vault's theme name, light or dark mode (following macOS when set to `system`), and accent colour.
+- Installed vault themes also appear in the chooser under **From this vault**, with light and dark variants where the stylesheet defines them.
+- Only colours are taken, from Obsidian's documented CSS variables (`:root`, `body`, `.theme-dark` and `.theme-light`). Fonts, layout, spacing, plugins, CSS snippets and anything the stylesheet links to are ignored.
+- Any colour Hematite can't work out falls back to Hematite Dark or Hematite Light.
+- Hematite never writes inside `.obsidian`.
+- Your choice is remembered across launches. If a remembered vault theme is gone, Hematite switches back to Hematite Dark and tells you in a notice.
 
 ## Links
 
@@ -91,7 +107,7 @@ To rename, move or delete, right-click an item in the sidebar, or use the "…" 
 - Names match without regard to case, and `é` matches however it is composed.
 - A name without a slash finds a note at the top of the vault first. If there is none, it finds a note with that name in any folder. When several share the name, the one in the same folder wins, then the one with the shortest path in characters, then the first in the alphabet.
 - Links in code are ignored. Links in frontmatter count.
-- A link with no match is drawn in ochre. Click it to create the note. A plain name is created at the top of the vault.
+- A link with no match is drawn in ochre (or the active theme's missing-link colour). Click it to create the note. A plain name is created at the top of the vault.
 - A Markdown link never searches by name. It leads to its path or nowhere.
 
 When you rename or move a note or a folder, Hematite rewrites the links that led there and keeps their text, heading and style. A plain name stays plain if it still finds the note, and becomes a path if it does not. Markdown links inside a moved note are adjusted to its new place. All other links are left as they are, so a plain name can find a different note after a move. If a file can't be updated, Hematite names it.
@@ -171,7 +187,8 @@ Files that Hematite could not read are named on standard error. They do not chan
 | `vault.blood` | All access to note files |
 | `app.blood` | What the window shows, and how each message changes it |
 | `page.blood`, `flow.blood`, `editor.blood`, `tree.blood` | The reading page, line breaking, text editing, and the sidebar's rows |
-| `view*.blood`, `look.blood` | Drawing, colours and sizes |
+| `theme.blood`, `obsidian.blood` | Themes, built-in presets, and reading Obsidian theme colours |
+| `view*.blood`, `look.blood` | Drawing, sizes and fonts |
 | `window.blood` | The window and the watcher |
 | `main.blood`, `operand.blood`, `report.blood` | The command line, what its words mean, and the JSON it prints |
 | `bench/` | The comparison with Obsidian |
@@ -179,6 +196,6 @@ Files that Hematite could not read are named on standard error. They do not chan
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The built app also carries the notices of Blood, which it contains parts of.
+MIT, see [LICENSE](LICENSE). The built app also carries the notices of Blood, which it contains parts of, and [THIRD-PARTY-THEMES.md](THIRD-PARTY-THEMES.md) for the built-in colour palettes.
 
 Hematite is an independent project. It is not affiliated with or endorsed by Obsidian, and contains none of its code or artwork.
