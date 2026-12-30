@@ -12,7 +12,7 @@ You need macOS and Blood 0.0.27.
 blood build vein.main -o ./vein --release
 ./vein                  # reopen the last vault, or pick a folder
 ./vein ~/Notes          # open a vault
-./vein graph ~/Notes    # print the link graph as JSON, without a window
+./vein notes ~/Notes    # list its notes as JSON, without a window
 ```
 
 To check a change, run `blood check`, `blood lint` and `blood test`.
@@ -54,10 +54,50 @@ To rename, move or delete, right-click an item in the sidebar, or use the "…" 
 
 When you rename or move a note or a folder, vein rewrites the links that led there and keeps their text, heading and style. A plain name stays plain if it still finds the note, and becomes a path if it does not. Markdown links inside a moved note are adjusted to its new place. All other links are left as they are, so a plain name can find a different note after a move. If a file can't be updated, vein names it.
 
+## For agents
+
+An agent can read and edit the files itself. These commands do what needs the whole vault. They open no window, and each prints one JSON value.
+
+| Command | What it prints |
+|:--|:--|
+| `vein notes FOLDER` | Every note, with its title and the number of links `out` and `in` |
+| `vein links FOLDER NOTE` | The links in a note, and the links in other notes that lead to it |
+| `vein search FOLDER TEXT` | The `notes` with the text in their title, and the `lines` that hold it |
+| `vein broken FOLDER` | The links that lead nowhere |
+| `vein new FOLDER PATH` | The path of the note it created from standard input |
+| `vein move FOLDER FROM TO [--dry-run]` | Where a note or folder went, the notes whose links it `changed`, and those where it `failed` |
+| `vein trash FOLDER PATH` | Where in `.trash/` a note or folder went |
+| `vein graph FOLDER` | The number of notes, and each link as a pair of paths. `?` marks a missing note |
+
+This shows what a rename would do, and writes nothing:
+
+```console
+$ vein move ~/Notes Soil "garden/Clay soil" --dry-run
+{"from":"garden/Soil.md","to":"garden/Clay soil.md","changed":["Home.md","garden/Beds.md"],"failed":[]}
+```
+
+- NOTE and FROM are a path in the vault, with or without `.md`, or a name as in `[[name]]`. A name that fits several notes is refused, and the message lists them. `Soil.md` means the note at the top of the vault if there is one.
+- PATH and TO are always paths. A path that leaves the vault or names a hidden file is refused.
+- A slash at the end means a folder. With `archive/` as TO, the item keeps its name and goes into that folder. With `/`, it goes to the top of the vault.
+- TEXT is plain text on one line. Case does not matter, and `é` matches however it is composed.
+- `target` is what a link says. `path` is the file it leads to, or `null` if the vault has no such file. Lines count from 1. Links from a note to itself are left out.
+- `broken` leaves out Markdown links to folders, to hidden files and to places outside the vault.
+- `move` does not write over a note that another program changed after vein read it. That note is in `failed`, and its links still have the old name. A dry run can't foresee this.
+- After a move, a plain name shared by several notes can find a different one of them, as [Links](#links) says.
+- Put `--` before a path that starts with a dash. Write a folder named like a command as `./search`.
+
+| Exit code | Meaning |
+|:--|:--|
+| 0 | It worked. |
+| 1 | It failed, and standard error says why. Standard output is empty, unless a `move` could not update some notes. Then the report is still there. |
+| 2 | Wrong usage. |
+
+Files that vein could not read are named on standard error. They do not change the exit code.
+
 ## How files are handled
 
 - vein saves 0.8 seconds after you stop typing, when you leave a note, and when you quit. It writes only when the text changed.
-- A save replaces the file in one step, so a crash leaves either the old text or the new.
+- A save replaces the file in one step, so a crash leaves either the old text or the new. If another program wrote to the file since vein read it, the save puts that version back. This needs a disk that can swap two files, as APFS can.
 - Line endings and everything you did not edit stay as they were, and so do the file's Finder tags, permissions and creation date.
 - If a note changes on disk and you have no unsaved edits, vein loads the new text. If you have, it asks which version to keep. If you leave without choosing, your version goes into "Name (my copy).md" beside the note.
 - Creating, renaming and moving never replace an existing file.
@@ -71,6 +111,7 @@ When you rename or move a note or a folder, vein rewrites the links that led the
 - The input method's candidate window does not follow the caret. Composed text itself appears in place.
 - In right-to-left and joined scripts, the caret can be a little off.
 - Renaming a note rewrites every note that links to it before the window responds again. With 600 linking notes that took 0.4 seconds.
+- A Markdown link to a folder is not rewritten when the folder or the note moves.
 - Finder tags and creation dates survive a save on APFS, the usual Mac disk format. Other formats may lose them.
 - Past about 2,000 notes the graph settles visibly slower. A layout step took 0.2 ms for 600 notes and 15 ms for 5,000 on the Mac it was built on.
 
@@ -81,9 +122,11 @@ When you rename or move a note or a folder, vein rewrites the links that led the
 | `path.blood` | Paths that can only name places inside the vault |
 | `links.blood` | The one scanner that decides what is a link |
 | `index.blood` | Where links lead, backlinks, and the edits a move needs |
+| `search.blood` | Finding text in titles and lines |
 | `graph.blood` | Nodes, layout, camera and pointer |
 | `vault.blood` | All access to note files |
 | `app.blood` | What the window shows, and how each message changes it |
 | `page.blood`, `flow.blood`, `editor.blood`, `tree.blood` | The reading page, line breaking, text editing, and the sidebar's rows |
 | `view*.blood`, `look.blood` | Drawing, colours and sizes |
-| `window.blood`, `main.blood` | The window, the watcher and the command line |
+| `window.blood` | The window and the watcher |
+| `main.blood`, `operand.blood`, `report.blood` | The command line, what its words mean, and the JSON it prints |
