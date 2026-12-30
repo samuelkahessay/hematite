@@ -50,7 +50,7 @@ def start(here, app, seconds, x, y, png, env, args):
 def stop(pid):
     everyone = family(pid)
     subprocess.run(["kill", "-TERM", str(pid)])
-    for _ in range(60):
+    for _ in range(300):
         if not any(subprocess.run(["kill", "-0", str(p)], capture_output=True).returncode == 0 for p in everyone):
             return
         time.sleep(0.1)
@@ -69,6 +69,10 @@ def main():
         "ours": (ours, [f"HOME={place / 'home'}"], []),
         "obsidian": (theirs, [], [f"--user-data-dir={place / 'profile'}", "--use-mock-keychain"]),
     }
+    # Without this note an app would open an empty window, and look better than it is.
+    for folder in ("ours", "notes"):
+        if not (place / folder / "Hub.md").exists():
+            sys.exit(f"{place / folder} has lost Hub.md, the note both apps open. Run setup.py again.")
     results = {side: [] for side in sides}
     again = 0
     while min(map(len, results.values())) < int(runs):

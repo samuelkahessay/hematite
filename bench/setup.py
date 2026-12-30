@@ -52,4 +52,5 @@ def main():
     print(f"ready: {place}")
 
 
-main()
+if __name__ == "__main__":
+    main()

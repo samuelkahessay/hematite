@@ -20,9 +20,9 @@ PORT = "9333"
 
 
 def linking(folder, title):
-    """The notes that link to a title, by their text."""
-    mark = f"[[{title}]]"
-    return [p for p in folder.rglob("*.md") if mark in p.read_text()]
+    """The notes that link to a title, by their text. Case does not matter in a link."""
+    mark = f"[[{title}]]".lower()
+    return [p for p in folder.rglob("*.md") if mark in p.read_text().lower()]
 
 
 def check(folder, old, new, count):
@@ -77,4 +77,5 @@ def main():
         print(f"  {side:<10} median {statistics.median(found):6.2f} s   range {min(found):.2f} to {max(found):.2f}, {len(found)} runs, every link checked")
 
 
-main()
+if __name__ == "__main__":
+    main()

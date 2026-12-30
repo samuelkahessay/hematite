@@ -1,19 +1,61 @@
+<img src="docs/icon.png" width="96" alt="">
+
 # Hematite
 
 Hematite is a notes app for macOS. It opens a folder of Markdown files, lets you read, write and link them, and draws the links as a graph. It is written in [Blood](https://blood-lang.org).
 
 Your notes stay plain `.md` files in your own folder. The only thing Hematite adds is `.trash/`, where deleted items go.
 
-## Build and run
+![A note in Hematite, with the folder tree on the left and the graph of nearby notes on the right](docs/note.png)
 
-You need macOS and Blood 0.0.27.
+It is named after the mineral: a smooth dark stone that leaves a red streak when you write with it.
+
+## Speed
+
+Compared with Obsidian 1.16.2, with the same notes and the same note open, Hematite opens a vault of 1,000 notes in well under half the time and needs about a quarter of the memory. At 10,000 notes it still needs a third of the memory, but the two are about even in speed, and Obsidian shows its window sooner.
+
+| | Hematite | Obsidian |
+|:--|--:|--:|
+| **1,000 notes** | | |
+| Launch until the note is on screen | **0.33 s** (0.30 to 1.09) | 0.86 s (0.83 to 0.93) |
+| Launch until a window appears | 0.33 s (0.30 to 1.09) | 0.41 s (0.39 to 0.46) |
+| Memory | **62 MB** (62 to 63) | 265 MB (257 to 267) |
+| Rename a note that 330 others link to | 0.30 s (0.23 to 0.31) | **0.20 s** (0.20 to 0.23) |
+| **10,000 notes** | | |
+| Launch until the note is on screen | 0.99 s (0.57 to 1.32) | 1.20 s (1.16 to 1.30) |
+| Launch until a window appears | 0.99 s (0.57 to 1.32) | **0.44 s** (0.43 to 0.53) |
+| Memory | **135 MB** (133 to 135) | 397 MB (393 to 411) |
+| Rename a note that 2,759 others link to | 2.67 s (2.13 to 3.41) | 3.65 s (2.30 to 4.23) |
+| **Size of the app** | **4.9 MB** | 505 MB |
+
+Each number is a median, with the lowest and highest in brackets. Bold marks a clear lead. Hematite's 1.09 s was the first launch after building it, and the other six took 0.30 to 0.45 s. Launches were timed 7 times, renames 5 times and memory 3 times, taking turns, on an M4 Pro with 24 GB running macOS 27.3, while the Mac was also in normal use.
+
+- Obsidian does far more: plugins, themes, search and tabs in the window, embeds, canvas, sync and phone apps. Part of the difference pays for that. Its app also runs on Intel Macs, which takes space, and Hematite's does not.
+- Obsidian keeps an index between launches. Hematite reads every note each time, so a large vault costs it more, and its time varies more.
+- Hematite was timed renaming from the command line, including starting up and reading the vault. Obsidian was already open.
+- Obsidian's memory is from before the renames. After them it used more, 299 and 580 MB. Hematite's is from after them.
+- The notes are made up. [bench/](bench/README.md) has the scripts and the method, so you can try it on your Mac.
+
+## Install
+
+There is no download yet. To build the app you need a Mac with Apple silicon, Xcode, and Blood 0.0.27.
 
 ```sh
-blood build hematite.main -o ./hematite --release
-./hematite                  # reopen the last vault, or pick a folder
-./hematite ~/Notes          # open a vault
-./hematite notes ~/Notes    # list its notes as JSON, without a window
+mac/build.sh ~/Applications
+open ~/Applications/Hematite.app
 ```
+
+For the command line, link the program inside the app to a folder on your `PATH`:
+
+```sh
+ln -s ~/Applications/Hematite.app/Contents/MacOS/hematite /usr/local/bin/hematite
+```
+
+`hematite ~/Notes` opens a vault, and `hematite` alone reopens the last one. The other commands are [for agents](#for-agents) and open no window.
+
+## Develop
+
+`blood build hematite.main -o ./hematite --release` builds only the program.
 
 To check a change, run `blood check`, `blood lint` and `blood test`.
 
@@ -113,6 +155,8 @@ Files that Hematite could not read are named on standard error. They do not chan
 - Renaming a note rewrites every note that links to it before the window responds again. With 600 linking notes that took 0.4 seconds.
 - A Markdown link to a folder is not rewritten when the folder or the note moves.
 - Finder tags and creation dates survive a save on APFS, the usual Mac disk format. Other formats may lose them.
+- The graph beside a note shows its 300 best-linked neighbours, and says how many there are.
+- Hematite reads every note when it opens a vault. With 10,000 notes that takes 0.3 to 1 second.
 - Past about 2,000 notes the graph settles visibly slower. A layout step took 0.2 ms for 600 notes and 15 ms for 5,000 on the Mac it was built on.
 
 ## Where things are
@@ -130,3 +174,11 @@ Files that Hematite could not read are named on standard error. They do not chan
 | `view*.blood`, `look.blood` | Drawing, colours and sizes |
 | `window.blood` | The window and the watcher |
 | `main.blood`, `operand.blood`, `report.blood` | The command line, what its words mean, and the JSON it prints |
+| `bench/` | The comparison with Obsidian |
+| `mac/` | The Mac app: its icon, its settings and the script that builds it |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The built app also carries the notices of Blood, which it contains parts of.
+
+Hematite is an independent project. It is not affiliated with or endorsed by Obsidian, and contains none of its code or artwork.

@@ -15,6 +15,8 @@ python3 bench/compare.py rest $APP $OBSIDIAN $WORK 1000 3 $X $Y
 python3 bench/rename.py $APP/Contents/MacOS/hematite $OBSIDIAN $WORK 1000 5 $X $Y
 ```
 
+Wait a few minutes after `setup.py` before you time anything. Right after 20,000 new files were written, launches of both apps stalled for up to 5 seconds, so that set was thrown away and timed again.
+
 ## What is measured
 
 | Script | Measures | From | To |
