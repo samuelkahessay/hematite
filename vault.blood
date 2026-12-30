@@ -175,6 +175,26 @@ pub fn Vault.create_folder(v: Vault, folder: vein.path.FolderPath) needs { std.s
     try { std.sys.Fs.create_dir(v.absolute(path))? } catch { why => fail failed(path, why) }
 }
 
+/// Replaces the text of the file at `path` in one step. The new text goes into a copy, because
+/// a copy keeps the Finder tags, permissions and creation date that a new file would not have.
+/// The copy waits under a hidden name beside the note, so a crash leaves the old file whole.
+priv fn replace(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (process, _) = std.sys.Fs.temp_seed(".vein-save")
+    let next = "${path[0..std.text.rskip_bytes(path, path.len) { b => b != '/' }]}.vein-save-$process"
+    errdefer { let _ = try std.sys.Fs.remove(next) }
+    let _ = std.sys.Fs.copy_file_with(path, next, std.sys.CopyOptions {})?
+    fill(next, text)?
+    std.sys.Fs.rename(next, path)?
+}
+
+/// Makes `text` the whole content of the file at `path`, on disk before anything that follows.
+priv fn fill(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
 /// How a save ended. Only `Done` wrote anything.
 @derive(Eq, Show)
 pub enum Saved {
@@ -195,7 +215,7 @@ pub fn Vault.save(v: Vault, path: vein.path.NotePath, base: str, text: str) -> S
     let disk = v.text_of(name)?
     if disk == .Some(text.clone()) { return .Same }
     if disk != .Some(base.clone()) { return .Changed }
-    try { std.sys.write_text(v.absolute(name), text)? } catch { why => fail failed(name, why) }
+    try { replace(v.absolute(name), text)? } catch { why => fail failed(name, why) }
     .Done { seen: v.look(name)? }
 }
 

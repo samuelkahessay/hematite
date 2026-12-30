@@ -197,3 +197,27 @@ test "open refuses what is not a folder" {
         assert v.inside("${v.root()}x/y.md") is .None
     }
 }
+
+priv fn sh(script: str, path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", script.clone(), "sh", path.clone()]
+    std.text.trim(std.sys.Process.run(cmd)?.stdout).clone()
+}
+
+test "a save keeps the file's tags, permissions and creation date" {
+    provide { std.sys.Host } {
+        let temp = filled([("a.md", "old")])?
+        defer temp.close_quiet()
+        let file = temp.join("a.md")?
+        // Setting an earlier time of change also moves the creation date back.
+        let _ = sh("xattr -w com.apple.metadata:_kMDItemUserTags red \"$1\" && chmod 640 \"$1\" && touch -t 202001020304 \"$1\"", file)?
+        let about = "xattr -p com.apple.metadata:_kMDItemUserTags \"$1\"; stat -f '%Lp %B' \"$1\""
+        let before = sh(about, file)?
+        assert std.text.starts_with(before, "red\n640 ")
+        assert Vault.open(temp.path())?.save(note("a.md")?, "old", "new")? is .Done { .. }
+        assert std.sys.Fs.read_text(file)? == "new"
+        assert sh(about, file)? == before
+        assert sh("find \"$1\" -newermt '2021-01-01'", file)? == file
+        assert std.sys.Fs.list(temp.path())?.len() == 1
+    }
+}

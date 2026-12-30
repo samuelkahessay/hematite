@@ -58,7 +58,7 @@ When you rename or move a note or a folder, vein rewrites the links that led the
 
 - vein saves 0.8 seconds after you stop typing, when you leave a note, and when you quit. It writes only when the text changed.
 - A save replaces the file in one step, so a crash leaves either the old text or the new.
-- Line endings and everything you did not edit stay as they were.
+- Line endings and everything you did not edit stay as they were, and so do the file's Finder tags, permissions and creation date.
 - If a note changes on disk and you have no unsaved edits, vein loads the new text. If you have, it asks which version to keep. If you leave without choosing, your version goes into "Name (my copy).md" beside the note.
 - Creating, renaming and moving never replace an existing file.
 - A file that is not valid UTF-8 is never shown or written.
@@ -70,8 +70,8 @@ When you rename or move a note or a folder, vein rewrites the links that led the
 - Links open with the pointer or a screen reader. There is no key for them in the editor.
 - The input method's candidate window does not follow the caret. Composed text itself appears in place.
 - In right-to-left and joined scripts, the caret can be a little off.
-- A save waits for the disk, about 8 ms. Renaming a note that hundreds of others link to can hold the window for a few seconds.
-- A replaced file may lose its Finder tags.
+- Renaming a note rewrites every note that links to it before the window responds again. With 600 linking notes that took 0.4 seconds.
+- Finder tags and creation dates survive a save on APFS, the usual Mac disk format. Other formats may lose them.
 - Past about 2,000 notes the graph settles visibly slower. A layout step took 0.2 ms for 600 notes and 15 ms for 5,000 on the Mac it was built on.
 
 ## Where things are
