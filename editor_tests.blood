@@ -1,0 +1,111 @@
+namespace vein.editor
+
+priv fn typed(text: str, ops: Vec<Op>) -> Editor {
+    let e = Editor.new(text.clone())
+    for op in ops { e.apply(op, 0.0) }
+    e
+}
+
+priv fn end(e: Editor) -> Op { .Go { to: e.text().len, extend: false, goal: .None } }
+
+/// Ten points per character, so widths are easy to read.
+priv fn ten(s: view str) -> f32 { 10.0 }
+
+priv fn shown(text: str, width: f32) -> Vec<str> {
+    [text[l.start..l.end].clone() for l in wrap(text, width, ten)]
+}
+
+test "typing, erasing and new lines change the text at the caret" {
+    let e = typed("ab", [.Go { to: 1, extend: false, goal: .None }, .Type { text: "x" }, .Type { text: "é" }, .Backspace, .Newline])
+    assert e.text() == "ax\nb"
+    assert e.sel.caret == 3
+
+    let over = typed("hello world", [.Select { anchor: 0, caret: 5 }, .Type { text: "bye" }])
+    assert over.text() == "bye world"
+
+    let family = typed("a👩‍💻", [.Go { to: 12, extend: false, goal: .None }, .Backspace])
+    assert family.text() == "a"
+}
+
+test "a file keeps its own line endings when lines are added" {
+    let e = typed("a\r\nb", [.Newline, .Insert { text: "x\ny" }])
+    assert e.text() == "\r\nx\r\nya\r\nb"
+    let back = typed("a\r\nb", [.Go { to: 3, extend: false, goal: .None }, .Backspace])
+    assert back.text() == "ab"
+}
+
+test "undo takes back a word at a time and redo returns it" {
+    let e = Editor.new("")
+    for c in ["o", "n", "e", " ", "t", "w", "x", "x"] { e.apply(.Type { text: c.clone() }, 0.0) }
+    e.apply(.Backspace, 0.0)
+    e.apply(.Backspace, 0.0)
+    e.apply(.Type { text: "o" }, 0.0)
+    assert e.text() == "one two"
+    e.apply(.Undo, 0.0)
+    assert e.text() == "one "
+    e.apply(.Undo, 0.0)
+    assert e.text() == ""
+    e.apply(.Redo, 0.0)
+    e.apply(.Redo, 0.0)
+    assert e.text() == "one two"
+}
+
+test "holding backspace is one undo step" {
+    let e = Editor.new("one two")
+    e.apply(end(e), 0.0)
+    for _ in 0..4 { e.apply(.Backspace, 0.0) }
+    assert e.text() == "one"
+    e.apply(.Undo, 0.0)
+    assert e.text() == "one two"
+}
+
+test "moving the caret ends a run of typing" {
+    let e = Editor.new("")
+    e.apply(.Type { text: "a" }, 0.0)
+    e.apply(.Go { to: 0, extend: false, goal: .None }, 0.0)
+    e.apply(.Type { text: "b" }, 0.0)
+    assert e.text() == "ba"
+    e.apply(.Undo, 0.0)
+    assert e.text() == "a"
+}
+
+test "taking another version of the text keeps the caret in place and can be undone" {
+    let e = typed("one\ntwo\nthree", [.Go { to: 8, extend: false, goal: .None }])
+    e.replace_all("one\nand a half\ntwo\nthree")
+    assert e.text() == "one\nand a half\ntwo\nthree"
+    assert e.sel.caret == 19
+    e.apply(.Undo, 0.0)
+    assert e.text() == "one\ntwo\nthree"
+
+    let accents = Editor.new("é")
+    accents.replace_all("è")
+    assert accents.text() == "è"
+}
+
+test "long lines wrap after spaces, and words too long for a line are cut" {
+    assert shown("one two three", 80.0) == ["one two ", "three"]
+    assert shown("abcdefghij", 40.0) == ["abcd", "efgh", "ij"]
+    assert shown("a\r\n\nb", 80.0) == ["a", "", "b"]
+    assert shown("", 80.0) == [""]
+    // A space hanging over the edge does not push its word down.
+    assert shown("four five", 40.0) == ["four ", "five"]
+}
+
+test "a caret position and its place on screen agree" {
+    let text = "one two three\nx"
+    let lines = wrap(text, 80.0, ten)
+    assert line_of(lines, 9) == 1
+    assert x_of(text, lines[1], 9, ten) == 10.0
+    assert at_x(text, lines[1], 12.0, ten) == 9
+    // Past the end of a wrapped line stays on that line; past the end of a paragraph is its end.
+    assert line_of(lines, at_x(text, lines[0], 500.0, ten)) == 0
+    assert at_x(text, lines[1], 500.0, ten) == 13
+}
+
+test "words are found from anywhere inside or beside them" {
+    let text = "see café-bar now"
+    assert text[word_around(text, 5).start..word_around(text, 5).end] == "café"
+    assert word_end(text, 3) == 9
+    assert word_start(text, 9) == 4
+    assert word_start(text, text.len) == 14
+}
