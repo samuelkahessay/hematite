@@ -125,6 +125,9 @@ pub enum Msg {
 }
 
 priv const AUTOSAVE_MS: i64 = 800
+/// Up to this many notes, the graph beside a note is laid out before it is shown, so opening a
+/// note sets nothing in motion.
+priv const AT_REST: u64 = 600
 
 pub fn State.new() -> State {
     State { index: vein.index.Index.empty(), expanded: Set.new(), whole: vein.graph.Pane.empty(), near: vein.graph.Pane.empty() }
@@ -219,6 +222,7 @@ priv fn State.arrange(mut s: State) { s.rows = vein.tree.rows(s.index, s.folders
 priv fn State.look_near(mut s: State) {
     let near = if s.doc is .Some(doc) { vein.graph.Graph.around(s.whole.graph, doc.path) } else { vein.graph.Graph.empty() }
     s.near.show(near)
+    if s.near.graph.nodes.len() <= AT_REST { let _ = s.near.graph.settle() }
 }
 
 priv fn State.read_page(mut s: State) {

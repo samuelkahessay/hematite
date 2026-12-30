@@ -322,3 +322,15 @@ test "a session reopens the note it left, and copes when it is gone" {
         assert b.notice() == ""
     }
 }
+
+test "opening a note sets nothing in motion" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "[[b]] [[c]]"), ("b.md", "[[c]]"), ("c.md", "")])?
+        defer b.temp.close_quiet()
+        b.open("a.md")?
+        assert b.s.near.graph.nodes.len() == 3
+        assert !b.s.is_moving()
+        b.send(.ToggleGraph)
+        assert b.s.is_moving()
+    }
+}
