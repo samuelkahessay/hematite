@@ -1,11 +1,11 @@
 """Times renaming one much-linked note in this app and in Obsidian, on the same made-up notes.
 
-    rename.py PROGRAM OBSIDIAN WORK NOTES RUNS X Y
+    rename.py WORK NOTES RUNS X Y HEMATITE_APP OBSIDIAN_APP
 
 Each time runs from the request to the moment the last linking note was rewritten on disk. This app is
 timed as a whole command, so its time includes starting up and reading every note. Obsidian is timed
 already open, with its links loaded. After every rename the notes on disk are counted: none may still
-link to the old name, and as many must link to the new one. WORK is laid out as README.md here says.
+link to the old name, and as many must link to the new one. Run setup.py first.
 """
 import json
 import pathlib
@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from compare import start, stop
+from apps import start, stop
 
 PORT = "9333"
 
@@ -40,17 +40,16 @@ def ask(code):
 
 
 def main():
-    program, obsidian, work, notes, runs, x, y = sys.argv[1:]
+    work, notes, runs, x, y, hematite, obsidian = sys.argv[1:]
     here = pathlib.Path(work).resolve()
-    place = here / notes
-    ours, theirs = place / "ours", place / "notes"
+    program = pathlib.Path(hematite) / "Contents" / "MacOS" / "hematite"
+    ours, theirs = (here / notes / name / "notes" for name in ("Hematite", "Obsidian"))
     count = len(linking(ours, "Hub"))
     names = ["Hub"] + [f"Hub {i}" for i in range(1, int(runs))] + ["Hub"]
     settings = theirs / ".obsidian" / "app.json"
-    before = settings.read_text()
+    before = settings.read_text() if settings.exists() else "{}"
     settings.write_text(json.dumps({"alwaysUpdateLinks": True}))
-    app = start(here, obsidian, 8, x, y, here / "rename.png", [],
-                [f"--user-data-dir={place / 'profile'}", "--use-mock-keychain", f"--remote-debugging-port={PORT}"])
+    app = start(here, obsidian, notes, int(x), int(y), 8, here / "rename.png", [f"--remote-debugging-port={PORT}"])
     times = {"ours": [], "obsidian": []}
     try:
         for old, new in zip(names, names[1:]):
