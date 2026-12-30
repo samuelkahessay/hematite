@@ -243,6 +243,12 @@ pub fn spells(target: str) -> bool {
     links.len() == 1 && links[0].target == target && links[0].heading.len == 0
 }
 
+/// A destination the Markdown parser already decoded, such as a reference link's.
+pub fn from_dest(dest: [u8]) -> Option<Link> {
+    let all = Span { start: 0, end: dest.len }
+    file_link(dest, Dest { span: all, angle: false, end: dest.len }, .Inline { angle: false }, all, all)
+}
+
 /// A Markdown destination as a link to a file in the vault. `.None` for web addresses and for
 /// anchors in the same note.
 priv fn file_link(b: [u8], dest: Dest, style: Style, span: Span, label: Span) -> Option<Link> {

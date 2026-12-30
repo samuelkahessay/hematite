@@ -1,0 +1,101 @@
+namespace vein.page
+
+priv fn sample_index() -> vein.index.Index fails { vein.path.PathRefused } {
+    let notes = [vein.index.Note.new(vein.path.NotePath.parse(path)?, .Some("")) for path in ["here.md", "Note.md", "sub/Deep.md"]]
+    vein.index.Index.new(notes, ["pic.png"])
+}
+
+/// A page as text: styles and link targets in a compact, readable form.
+priv fn shown(source: str) -> str fails { vein.path.PathRefused } {
+    let out: Vec<str> = []
+    for block in parse(source, sample_index()?, vein.path.NotePath.parse("here.md")?) {
+        let line = ""
+        for lead in block.leads { line.push(if lead is .Quote { "> " } else { "  " }) }
+        match block.marker {
+            .None => (),
+            .Some(.Bullet) => line.push("* "),
+            .Some(.Number(n)) => line.push("$n. "),
+            .Some(.Task(done)) => line.push(if done { "[x] " } else { "[ ] " }),
+        }
+        match block.content {
+            .Heading { level, runs } => line.push("H$level ${marked(runs)}"),
+            .Text { runs } => line.push(marked(runs)),
+            .Code { text } => line.push("CODE $text"),
+            .Rule => line.push("RULE"),
+            .Properties { runs } => line.push("PROPS ${marked(runs)}"),
+            .Table { rows, .. } => {
+                for row in rows { line.push("|${std.text.join([marked(cell) for cell in row], "|")}|") }
+            }
+        }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn marked(runs: Vec<Run>) -> str {
+    let out = ""
+    for run in runs {
+        let tag = ""
+        if run.look.bold { tag.push("b") }
+        if run.look.italic { tag.push("i") }
+        if run.look.strike { tag.push("s") }
+        if run.look.ink is .Code { tag.push("c") }
+        if run.look.ink is .Image { tag.push("img") }
+        match run.goes {
+            .Nowhere => (),
+            .Note { path, heading } => {
+                tag.push("→${path.text()}")
+                if heading.len > 0 { tag.push("#$heading") }
+            }
+            .Missing(path) => tag.push("?${if path is .Some(p) { p.text().to_owned() } else { "" }}"),
+            .Web(url) => tag.push("@$url"),
+        }
+        out.push(if tag == "" { run.text.clone() } else { "{$tag:${run.text}}" })
+    }
+    out
+}
+
+test "blocks" {
+    for (source, want) in [
+        ("# One\n\ntext\nmore", "H1 One\ntext more"),
+        ("a  \nb", "a\nb"),
+        ("---", "RULE"),
+        ("```md\n[[Note]]\n```", "CODE [[Note]]"),
+        ("- a\n- b\n  1. c\n  2. d\n- e", "  * a\n  * b\n    1. c\n    2. d\n  * e"),
+        ("3. a\n\n   more\n4. b", "  3. a\n  more\n  4. b"),
+        ("- [ ] a\n- [x] b", "  [ ] a\n  [x] b"),
+        ("> a\n>\n> > b\n\nc", "> a\n> > b\nc"),
+        ("- > a\n-\n- b", "  > * a\n  * \n  * b"),
+        ("| h | *i* |\n|---|:-:|\n| 1 | [[Note\\|n]] |\n| `a\\|b` |", "|{b:h}|{bi:i}||1|{→Note.md:n}||{c:a|b}||"),
+        ("<div>x</div>", "{c:<div>x</div>}"),
+    ] {
+        assert shown(source)? == want
+    }
+}
+
+test "frontmatter is shown as properties, never as a rule or heading" {
+    assert shown("---\ntitle: A\nup: \"[[Note]]\"\n---\n# T")? == "PROPS {c:title: A\nup: \"}{c→Note.md:[[Note]]}{c:\"}\nH1 T"
+    assert shown("---\n---\nx")? == "x"
+}
+
+test "inline styles and links" {
+    for (source, want) in [
+        ("a *b **c*** ~~d~~ `e`", "a {i:b }{bi:c} {s:d} {c:e}"),
+        ("[[Note]] [[sub/Deep|d]] [[Ghost]]", "{→Note.md:Note} {→sub/Deep.md:d} {?Ghost.md:Ghost}"),
+        ("[[Note#Part two]]", "{→Note.md#Part two:Note#Part two}"),
+        ("**[[Note]]** and *[a **b** `c`](Note.md)*", "{b→Note.md:Note} and {i→Note.md:a }{bi→Note.md:b}{i→Note.md: }{ic→Note.md:c}"),
+        ("![[Note]] ![[pic.png]]", "{→Note.md:Note} {img:pic.png}"),
+        ("![a cat](x.png) ![](far/dog.png) ![web *cat*](https://x.y/c.png)", "{img:a cat} {img:dog.png} {img:web }{iimg:cat}"),
+        ("[w](https://x.y/a) <http://z.z> www.q.r a@b.co [f](ftp://x)", "{@https://x.y/a:w} {@http://z.z:http://z.z} {@http://www.q.r:www.q.r} a@b.co f"),
+        ("[j](javascript:alert(1)) [d](data:text/html,x)", "j d"),
+        ("[see][r]\n\n[r]: sub/Deep.md", "{→sub/Deep.md:see}"),
+        ("[up](../x.md)", "{?:up}"),
+        ("[](Note.md)", "{→Note.md:Note.md}"),
+        ("`[[Note]]` \\[[Note]]", "{c:[[Note]]} [[Note]]"),
+        ("[![alt](pic.png)](Note.md)", "{img→Note.md:alt}"),
+        ("\u{10E000} [[Note]]", "\u{FFFD} {→Note.md:Note}"),
+        ("&amp; &copy; a\\*b", "& © a*b"),
+    ] {
+        assert shown(source)? == want
+    }
+}

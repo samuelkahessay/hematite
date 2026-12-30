@@ -1,0 +1,334 @@
+/// A note as blocks of styled text, ready to draw. Pure.
+///
+/// `md` decides the blocks and the inline styles. `vein.links` decides what is a link: each one is
+/// swapped for a single private character before `md` sees the text, and swapped back afterwards.
+namespace vein.page
+
+/// What a click on some text does.
+@derive(Eq, Show)
+pub enum Goes {
+    Nowhere
+    Note { path: vein.path.NotePath, heading: str }
+    /// A link to a note that does not exist. `.None` when no note could satisfy it.
+    Missing { path: Option<vein.path.NotePath> }
+    Web { url: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ink {
+    Text
+    Code
+    /// An image's description, standing in for the image.
+    Image
+}
+
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub ink: Ink = .Text
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Run {
+    pub text: str
+    pub look: Look = Look {}
+    pub goes: Goes = .Nowhere
+}
+
+/// A container around a block, outermost first.
+@derive(Copy, Eq, Show)
+pub enum Lead {
+    Quote
+    Item
+}
+
+@derive(Copy, Eq, Show)
+pub enum Marker {
+    Bullet
+    Number { n: u64 }
+    Task { done: bool }
+}
+
+@derive(Eq, Show)
+pub enum Content {
+    Heading { level: u64, runs: Vec<Run> }
+    Text { runs: Vec<Run> }
+    Code { text: str }
+    Rule
+    /// The first row is the header.
+    Table { columns: Vec<md.Align>, rows: Vec<Vec<Vec<Run>>> }
+    /// The note's YAML frontmatter.
+    Properties { runs: Vec<Run> }
+}
+
+@derive(Eq, Show)
+pub struct Block {
+    pub leads: Vec<Lead> = []
+    /// The list marker, on the first block of an item.
+    pub marker: Option<Marker> = .None
+    /// Part of a tight list, so set close to its neighbours.
+    pub tight: bool = false
+    pub content: Content
+}
+
+pub fn plain(runs: Vec<Run>) -> str {
+    let out = ""
+    for run in runs { out.push(run.text) }
+    out
+}
+
+/// The private characters standing in for links, one per link in a block.
+priv const FIRST_MASK: u32 = 0x10E000
+priv const MASKS: u64 = 0x1FFE
+
+priv fn mask_index(c: u32) -> Option<u64> { if c >= FIRST_MASK { .Some((c - FIRST_MASK).to_u64()) } else { .None } }
+
+/// `b` with each outermost link replaced by its private character, and those links in order.
+priv fn mask(b: [u8]) -> (str, Vec<vein.links.Link>) {
+    let kept: Vec<vein.links.Link> = []
+    let out = std.text.Builder.with_capacity(b.len)
+    let at: u64 = 0
+    for link in move vein.links.in_text(b) {
+        if link.span.start < at || kept.len() >= MASKS { continue }
+        push_clean(mut out, b[at..link.span.start])
+        let _ = out.push_scalar(FIRST_MASK + kept.len().to_u32())
+        at = link.span.end
+        kept.push(link)
+    }
+    push_clean(mut out, b[at..b.len])
+    (out.finish(), kept)
+}
+
+/// Copies text, making sure none of it can be taken for a mask.
+priv fn push_clean(mut out: std.text.Builder, b: [u8]) {
+    for c in std.text.from_utf8_lossy(b).chars() {
+        if mask_index(c) is .Some(_) { out.push_str("\u{FFFD}") } else { out.push_char(c) }
+    }
+}
+
+priv fn goes(ix: vein.index.Index, from: vein.path.NotePath, link: vein.links.Link) -> Goes {
+    match ix.resolve(from, link) {
+        .Note(id) => .Note { path: ix.notes[id].path.clone(), heading: link.heading.clone() },
+        .Missing => .Missing { path: vein.index.missing_path(from, link) },
+        .File(_) | .Nothing => .Nowhere,
+    }
+}
+
+/// Builds runs, joining neighbours that look and act the same.
+priv struct Runs { out: Vec<Run> }
+
+priv fn Runs.push(mut r: Runs, text: str, look: Look, goes: Goes) {
+    if text.len == 0 { return }
+    let n = r.out.len()
+    if n > 0 && r.out[n - 1].look == look && r.out[n - 1].goes == goes {
+        r.out[n - 1].text.push(text)
+    } else {
+        r.out.push(Run { text: text.clone(), look, goes: goes.clone() })
+    }
+}
+
+/// Text shown exactly as written, with its links live.
+priv fn literal(b: [u8], look: Look, ix: vein.index.Index, from: vein.path.NotePath) -> Vec<Run> {
+    let runs = Runs { out: [] }
+    let at: u64 = 0
+    for link in vein.links.in_text(b) {
+        if link.span.start < at { continue }
+        runs.push(std.text.from_utf8_lossy(b[at..link.span.start]), look, .Nowhere)
+        runs.push(link.span.of(b), look, goes(ix, from, link))
+        at = link.span.end
+    }
+    runs.push(std.text.from_utf8_lossy(b[at..b.len]), look, .Nowhere)
+    runs.out
+}
+
+/// Turns inline events into runs. Masked links stay in the text for `styled` to swap back.
+priv struct Reading {
+    runs: Runs
+    look: Look
+    bold: u64 = 0
+    italic: u64 = 0
+    strike: u64 = 0
+    goes: Goes = .Nowhere
+    /// Where the open image's description starts, as a count of runs.
+    image: Option<u64> = .None
+}
+
+priv fn last_name(path: str) -> str {
+    path[std.text.rskip_bytes(path, path.len) { b => b != '/' }..path.len].clone()
+}
+
+priv fn web(url: str) -> Goes {
+    let known = std.text.starts_with(std.text.ascii_lower_str(url), "http://") || std.text.starts_with(std.text.ascii_lower_str(url), "https://")
+    if known { .Web { url: url.clone() } } else { .Nowhere }
+}
+
+priv fn Reading.now(r: Reading, base: Look) -> Look {
+    Look {
+        ink: if r.image is .Some(_) { .Image } else { base.ink }
+        bold: base.bold || r.bold > 0
+        italic: base.italic || r.italic > 0
+        strike: base.strike || r.strike > 0
+    }
+}
+
+priv fn stepped(n: u64, open: bool) -> u64 { if open { n + 1 } else { n - 1 } }
+
+priv fn Reading.take(mut r: Reading, ev: md.Inline, base: Look, ix: vein.index.Index, from: vein.path.NotePath) {
+    match ev {
+        .Text { text } => r.runs.push(std.text.from_utf8_lossy(text), r.look, r.goes),
+        .Code { text } => r.runs.push(std.text.from_utf8_lossy(text), Look { ink: .Code, ..r.look }, r.goes),
+        .Html { text } => {
+            let tag = std.text.ascii_lower_str(std.text.from_utf8_lossy(text))
+            if std.text.starts_with(tag, "<br") { r.runs.push("\n", r.look, .Nowhere) }
+            else { r.runs.push(std.text.from_utf8_lossy(text), Look { ink: .Code, ..r.look }, .Nowhere) }
+        }
+        .Autolink { kind, text, .. } => {
+            let shown = std.text.from_utf8_lossy(text)
+            r.runs.push(shown, r.look, match kind { .Www => web("http://$shown"), .Email => .Nowhere, .Uri | .Address => web(shown) })
+        }
+        .Open { tag } | .Close { tag } => {
+            let open = ev is .Open { .. }
+            match tag {
+                .Strong => r.bold = stepped(r.bold, open),
+                .Em => r.italic = stepped(r.italic, open),
+                .Del => r.strike = stepped(r.strike, open),
+            }
+            r.look = r.now(base)
+        }
+        .Link { dest, .. } => {
+            // Only web and reference links get here: the scanner masked every other kind.
+            r.goes = if vein.links.from_dest(dest) is .Some(link) { goes(ix, from, link) } else { web(std.text.from_utf8_lossy(dest)) }
+        }
+        .EndLink => r.goes = .Nowhere,
+        .Image { .. } => {
+            r.image = .Some(r.runs.out.len())
+            r.look = r.now(base)
+        }
+        .EndImage => {
+            if r.image == .Some(r.runs.out.len()) { r.runs.push("image", r.look, r.goes) }
+            r.image = .None
+            r.look = r.now(base)
+        }
+        .Break { kind } => r.runs.push(if kind is .Hard { "\n" } else { " " }, r.look, r.goes),
+    }
+}
+
+/// Inline Markdown as runs.
+priv fn styled(source: [u8], base: Look, cell: bool, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
+    let (masked, links) = mask(source)
+    unmasked(masked, links, source, base, cell, ix, from, mut inlines)
+}
+
+priv fn unmasked(masked: [u8], links: Vec<vein.links.Link>, source: [u8], base: Look, cell: bool, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Run> {
+    let r = Reading { runs: Runs { out: [] }, look: base }
+    if cell { inlines.parse_cell(masked) { ev => r.take(ev, base, ix, from) } }
+    else { inlines.parse(masked) { ev => r.take(ev, base, ix, from) } }
+    let runs = Runs { out: [] }
+    for run in r.runs.out {
+        let at: u64 = 0
+        for (i, c) in run.text.char_indices() {
+            let .Some(id) = mask_index(c) else { continue }
+            runs.push(run.text[at..i].clone(), run.look, run.goes)
+            at = i + 4
+            if id < links.len() { swap_in(links[id], source, run.look, mut runs, ix, from, mut inlines) }
+        }
+        runs.push(run.text[at..run.text.len].clone(), run.look, run.goes)
+    }
+    runs.out
+}
+
+/// Adds a masked link's own text.
+priv fn swap_in(link: vein.links.Link, source: [u8], look: Look, mut runs: Runs, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) {
+    let label = link.label.of(source)
+    let to = goes(ix, from, link)
+    if look.ink is .Code {
+        runs.push(link.span.of(source), look, .Nowhere)
+    } else if link.embed && (link.style is .Inline { .. } || ix.resolve(from, link) is .File(_)) {
+        runs.push(if label.len > 0 { label } else { last_name(link.target) }, Look { ink: .Image, ..look }, .Nowhere)
+    } else if label.len == 0 {
+        runs.push(last_name(link.target), look, to)
+    } else if link.style is .Wiki {
+        runs.push(label, look, to)
+    } else {
+        for run in styled(label, look, false, ix, from, mut inlines) { runs.push(run.text, run.look, to) }
+    }
+}
+
+/// Reads a whole note.
+pub fn parse(source: str, ix: vein.index.Index, from: vein.path.NotePath) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let start: u64 = 0
+    if vein.links.frontmatter(source) is .Some(front) {
+        start = front.end
+        let body = std.text.trim_end(front.body.of(source))
+        if body.len > 0 { out.push(Block { content: .Properties { runs: literal(body, Look { ink: .Code }, ix, from) } }) }
+    }
+    let leads: Vec<Lead> = []
+    let marker: Option<Marker> = .None
+    md.parse_events(source[start..source.len], .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            let content: Content = match batch.events[i] {
+                .Quote { count } => {
+                    for _ in 0..count { leads.push(.Quote) }
+                    continue
+                }
+                .EndQuote { count } => {
+                    leads.truncate(leads.len() - count)
+                    continue
+                }
+                .Item { kind, task, .. } => {
+                    if marker is .Some(_) { out.push(Block { leads: leads.clone(), marker, tight: true, content: .Text([]) }) }
+                    leads.push(.Item)
+                    marker = .Some(match (task, kind) {
+                        (.Checked, _) => Marker.Task { done: true },
+                        (.Unchecked, _) => .Task { done: false },
+                        (.None, .Ordered { start }) => .Number { n: start },
+                        (.None, .Bullet) => .Bullet,
+                    })
+                    continue
+                }
+                .EndItem | .EndList { .. } => {
+                    if marker is .Some(_) { out.push(Block { leads: leads.clone(), marker, tight: true, content: .Text([]) }) }
+                    marker = .None
+                    let closed: u64 = if batch.events[i] is .EndList { count, .. } { count } else { 1 }
+                    leads.truncate(leads.len() - closed)
+                    continue
+                }
+                .Heading { level, text } => .Heading { level, runs: styled(text.slice(batch.text), Look {}, false, ix, from, mut inlines) },
+                .Para { text, .. } => .Text { runs: styled(text.slice(batch.text), Look {}, false, ix, from, mut inlines) },
+                .Rule => .Rule,
+                .Code { text, .. } => .Code { text: std.text.trim_end(std.text.from_utf8_lossy(text.slice(batch.text))) },
+                .Raw { text } => .Text { runs: literal(std.text.trim_end(std.text.from_utf8_lossy(text.slice(batch.text))), Look { ink: .Code }, ix, from) },
+                .Table { text, layout } => {
+                    let columns = [batch.columns[c].align for c in layout.start..layout.end]
+                    .Table { columns: columns.clone(), rows: table_rows(batch, text, columns.len(), ix, from, mut inlines) }
+                }
+            }
+            out.push(Block { leads: leads.clone(), marker, tight: md.is_tight_para(batch.events, i), content })
+            marker = .None
+        }
+    }
+    out
+}
+
+/// A table's rows of cells, header first and without the delimiter row.
+priv fn table_rows(batch: md.Batch, text: md.Span, columns: u64, ix: vein.index.Index, from: vein.path.NotePath, mut inlines: md.Inlines) -> Vec<Vec<Vec<Run>>> {
+    let rows: Vec<Vec<Vec<Run>>> = []
+    let lines = vein.links.block_pieces(.Table { text, layout: md.TableLayout { start: 0, end: 0, body: 0 } }, text, batch.text)
+    for n in 0..lines.len() {
+        if n == 1 || lines[n].is_empty() { continue }
+        let source = lines[n].slice(batch.text)
+        // Masking the whole row first keeps a link's `|` from splitting its cell.
+        let (masked, links) = mask(source)
+        let spans: Vec<md.Span> = []
+        md.split_table_row(masked, mut spans)
+        let row: Vec<Vec<Run>> = []
+        for c in 0..columns {
+            row.push(if c < spans.len() { unmasked(spans[c].slice(masked), links, source, Look { bold: n == 0 }, true, ix, from, mut inlines) } else { [] })
+        }
+        rows.push(row)
+    }
+    rows
+}

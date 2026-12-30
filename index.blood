@@ -135,15 +135,16 @@ priv fn Index.count_incoming(mut ix: Index) {
 }
 
 priv fn Index.resolve_all(ix: Index, id: u64) -> Vec<Target> {
-    [ix.resolve(id, link) for link in ix.notes[id].links]
+    [ix.resolve(ix.notes[id].path, link) for link in ix.notes[id].links]
 }
 
-/// Where `link`, written in note `from`, leads.
-pub fn Index.resolve(ix: Index, from: u64, link: vein.links.Link) -> Target {
-    if link.target.len == 0 { return .Note(from) }
-    let folder = ix.notes[from].path.folder()
-    if link.style is .Wiki { find_wiki(ix.note_names, ix.file_names, folder, link.target) }
-    else { find_relative(ix.note_names, ix.file_names, folder, link.target) }
+/// Where `link`, written in the note at `from`, leads.
+pub fn Index.resolve(ix: Index, from: vein.path.NotePath, link: vein.links.Link) -> Target {
+    if link.target.len == 0 {
+        return if ix.id_of(from) is .Some(id) { .Note(id) } else { .Nothing }
+    }
+    if link.style is .Wiki { find_wiki(ix.note_names, ix.file_names, from.folder(), link.target) }
+    else { find_relative(ix.note_names, ix.file_names, from.folder(), link.target) }
 }
 
 /// The note at exactly this path.
