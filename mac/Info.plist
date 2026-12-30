@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>To open the notes folder you picked on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>To open the notes folder you picked in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>To open the notes folder you picked in Downloads.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>To open the notes folder you picked on a network drive.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>To open the notes folder you picked on an external drive.</string>
+</dict>
+</plist>
