@@ -4,7 +4,7 @@
 
 Hematite is a notes app for macOS. It opens a folder of Markdown files, lets you read, write and link them, and draws the links as a graph. It is written in [Blood](https://blood-lang.org).
 
-Your notes stay plain `.md` files in your own folder. The only thing Hematite adds is `.trash/`, where deleted items go.
+Your notes stay plain `.md` files in your own folder. The only thing Hematite adds there is `.trash/`, where deleted items go.
 
 ![A note in Hematite, with the folder tree on the left and the graph of nearby notes on the right](docs/note.png)
 
@@ -160,6 +160,7 @@ Files that Hematite could not read are named on standard error. They do not chan
 - If a note changes on disk and you have no unsaved edits, Hematite loads the new text. If you have, it asks which version to keep. If you leave without choosing, your version goes into "Name (my copy).md" beside the note.
 - Creating, renaming and moving never replace an existing file.
 - A file that is not valid UTF-8 is never shown or written.
+- To open a vault faster, Hematite remembers each note's links in `~/Library/Caches/Hematite`. That file holds paths and link targets, not the text of your notes. A note is read again when its size, dates or place on the disk have changed. You can delete the folder at any time.
 - Files and folders whose names start with a dot are skipped. So are symlinked folders. A symlinked note can be read but is never written.
 
 ## Known limits
@@ -185,13 +186,14 @@ Files that Hematite could not read are named on standard error. They do not chan
 | `search.blood` | Finding text in titles and lines |
 | `graph.blood` | Nodes, layout, camera and pointer |
 | `vault.blood` | All access to note files |
+| `cache.blood` | What Hematite remembers of a vault between launches |
 | `app.blood` | What the window shows, and how each message changes it |
 | `page.blood`, `flow.blood`, `editor.blood`, `tree.blood` | The reading page, line breaking, text editing, and the sidebar's rows |
 | `theme.blood`, `obsidian.blood` | Themes, built-in presets, and reading Obsidian theme colours |
 | `view*.blood`, `look.blood` | Drawing, sizes and fonts |
 | `window.blood` | The window and the watcher |
 | `main.blood`, `operand.blood`, `report.blood` | The command line, what its words mean, and the JSON it prints |
-| `bench/` | The comparison with Obsidian |
+| `bench/` | The comparison with Obsidian, Scoria and Bloodstone |
 | `mac/` | The Mac app: its icon, its settings and the script that builds it |
 
 ## Licence
