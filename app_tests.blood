@@ -334,3 +334,72 @@ test "opening a note sets nothing in motion" {
         assert b.s.is_moving()
     }
 }
+
+test "a chosen theme is remembered across launches, and a missing vault theme falls back with a notice" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([
+            ("a.md", "hello"),
+            (".obsidian/themes/Slate/manifest.json", "{\"name\":\"Slate\"}"),
+            (".obsidian/themes/Slate/theme.css", ".theme-light { --background-primary: #f4f3ef; --text-normal: #1b1c1f; }\n"),
+        ])?
+        defer b.temp.close_quiet()
+
+        // Preset persists across launches.
+        let before_rev = b.s.rev
+        b.send(.PickTheme { choice: .Preset { preset: .Nord } })
+        assert b.s.theme == hematite.theme.Preset.Nord.theme()
+        assert b.s.rev > before_rev
+        let left = b.s.session(.None)
+        b.s = State.new()
+        b.s.resume(left)
+        assert b.s.choice == .Preset { preset: .Nord }
+        assert b.s.theme == hematite.theme.Preset.Nord.theme()
+
+        // Vault theme persists while present, and falls back to default with a notice when gone.
+        b.send(.PickTheme { choice: .Vault { folder: "Slate", darkness: .Light } })
+        assert !b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0xf4f3ef, 1.0)
+        let saved_vault = b.s.session(.None)
+        b.s = State.new()
+        b.s.resume(saved_vault)
+        assert !b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0xf4f3ef, 1.0)
+        assert b.notice() == ""
+
+        std.sys.Fs.remove(b.temp.join(".obsidian/themes/Slate/theme.css")?)?
+        b.s = State.new()
+        b.s.resume(saved_vault)
+        assert b.s.choice == hematite.theme.Choice.default()
+        assert b.s.theme == hematite.theme.Theme.default()
+        assert std.text.contains(b.notice(), "Slate")
+    }
+}
+
+test "Match Obsidian follows appearance.json and system darkness" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([
+            ("a.md", "hello"),
+            (".obsidian/appearance.json", "{\"cssTheme\":\"Paper\",\"theme\":\"system\"}"),
+            (".obsidian/themes/Paper/theme.css", ".theme-dark { --background-primary: #14181f; }\n.theme-light { --background-primary: #fbfaf6; }\n"),
+        ])?
+        defer b.temp.close_quiet()
+        b.s.system_dark = true
+        b.send(.PickTheme { choice: .Match })
+        assert b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0x14181f, 1.0)
+        b.s.set_system_dark(false)
+        assert !b.s.theme.dark && b.s.theme.ground == ui.Color.from_rgb(0xfbfaf6, 1.0)
+    }
+}
+
+test "cancelling the theme chooser leaves the previous theme unchanged" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let b = bench([("a.md", "hello")])?
+        defer b.temp.close_quiet()
+        b.send(.PickTheme { choice: .Preset { preset: .Dracula } })
+        b.send(.OpenThemes)
+        b.send(.StepTheme { delta: 1 })
+        assert b.s.theme != hematite.theme.Preset.Dracula.theme()
+        b.send(.Cancel)
+        assert b.s.prompt is .None
+        assert b.s.choice == .Preset { preset: .Dracula }
+        assert b.s.theme == hematite.theme.Preset.Dracula.theme()
+    }
+}

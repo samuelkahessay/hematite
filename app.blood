@@ -40,6 +40,20 @@ pub enum Ask {
     Rename { item: hematite.path.Item }
     Move { item: hematite.path.Item }
     Delete { item: hematite.path.Item }
+    Theme { before: hematite.theme.Choice, cursor: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThemeGroup { Obsidian, Vault, Preset }
+
+/// One row shown inside the theme chooser.
+@derive(Eq)
+pub struct ThemeOption {
+    pub group: ThemeGroup
+    pub choice: hematite.theme.Choice
+    pub label: str
+    pub detail: str
+    pub swatch: hematite.theme.Theme
 }
 
 @derive(Eq, Show)
@@ -91,6 +105,7 @@ pub struct State {
     pub notice: Option<Notice> = .None
     pub choice: hematite.theme.Choice
     pub theme: hematite.theme.Theme
+    pub theme_options: Vec<ThemeOption> = []
     pub system_dark: bool = true
     /// Counts changes to the page, the tree and the links, so unchanged parts are not drawn again.
     pub rev: u64 = 0
@@ -119,6 +134,9 @@ pub enum Msg {
     /// Answers the prompt. `folder` is the place picked for a move.
     Answer { folder: Option<hematite.path.FolderPath> }
     Cancel
+    OpenThemes
+    StepTheme { delta: i64 }
+    PickTheme { choice: hematite.theme.Choice }
     Dismiss
     /// Takes down the notice saying `text`, if it is still up.
     Expire { text: str }
@@ -185,15 +203,19 @@ pub fn State.open_vault(mut s: State, folder: str) needs { std.sys.Fs } {
     let vault = try { hematite.vault.Vault.open(folder)? } catch { why => return s.say(.Bad, why.message()) }
     s = State { vault: .Some(vault), notice: s.notice.clone(), rev: s.rev, choice: s.choice.clone(), theme: s.theme.clone(), system_dark: s.system_dark, ..State.new() }
     s.load()
+    if !(s.choice is .Preset { .. }) { s.apply_theme(s.choice.clone(), s.notice is .None) }
 }
 
-/// Opens the vault and the note a session left open. A note that is gone is left out.
+/// Opens the vault and the note a session left open, and restores its theme.
 pub fn State.resume(mut s: State, last: hematite.session.Session) needs { std.sys.Fs } {
-    let .Some(folder) = last.vault else { return }
-    s.open_vault(folder)
-    let .Some(note) = last.note else { return }
-    let here = [n.path.clone() for n in s.index.notes if n.path.text() == note]
-    if !here.is_empty() { s.go(here[0], "") }
+    if last.vault is .Some(folder) {
+        s.open_vault(folder)
+        if last.note is .Some(note) {
+            let here = [n.path.clone() for n in s.index.notes if n.path.text() == note]
+            if !here.is_empty() { s.go(here[0], "") }
+        }
+    }
+    if last.theme is .Some(choice) { s.apply_theme(choice, s.notice is .None) }
 }
 
 /// What `resume` needs to get back here.
@@ -202,7 +224,108 @@ pub fn State.session(s: State, frame: Option<hematite.session.Frame>) -> hematit
         vault: if s.vault is .Some(vault) { .Some(vault.root().to_owned()) } else { .None }
         note: if s.doc is .Some(doc) { .Some(doc.path.text().to_owned()) } else { .None }
         frame
+        theme: .Some(s.choice.clone())
     }
+}
+
+priv fn State.set_theme(mut s: State, next: hematite.theme.Theme) {
+    if s.theme != next {
+        s.theme = next.clone()
+        s.rev += 1
+    }
+}
+
+/// Resolves and applies `choice`. When a remembered vault theme is gone, switches to the default.
+pub fn State.apply_theme(mut s: State, choice: hematite.theme.Choice, notify_missing: bool) needs { std.sys.Fs } {
+    match choice {
+        .Preset { preset } => {
+            s.choice = .Preset { preset }
+            s.set_theme(preset.theme())
+        }
+        .Match => {
+            s.choice = .Match
+            if s.vault is .Some(vault) {
+                let (theme, missing) = hematite.obsidian.match_vault(vault.root().to_owned(), s.system_dark)
+                s.set_theme(theme)
+                if notify_missing && missing is .Some(name) {
+                    s.say(.Info, "Obsidian theme “$name” isn't in this vault. Using Hematite ${if theme.dark { "Dark" } else { "Light" }}.")
+                }
+            } else {
+                s.set_theme(hematite.theme.Theme.base(s.system_dark))
+            }
+        }
+        .Vault { folder, darkness } => {
+            let dark = darkness is .Dark
+            if s.vault is .Some(vault) && hematite.obsidian.load_theme(vault.root().to_owned(), folder, dark) is .Some(res) {
+                s.choice = .Vault { folder: folder.clone(), darkness }
+                s.set_theme(res.theme)
+            } else {
+                s.choice = hematite.theme.Choice.default()
+                s.set_theme(hematite.theme.Theme.default())
+                if notify_missing { s.say(.Info, "Theme “$folder” isn't in this vault. Using Hematite Dark.") }
+            }
+        }
+    }
+}
+
+/// Updates the host's light/dark appearance and refreshes `"Match Obsidian"` when active.
+pub fn State.set_system_dark(mut s: State, dark: bool) needs { std.sys.Fs } {
+    if s.system_dark == dark { return }
+    s.system_dark = dark
+    if s.choice is .Match { s.apply_theme(.Match, false) }
+}
+
+priv fn State.build_theme_options(s: State) -> Vec<ThemeOption> needs { std.sys.Fs } {
+    let out: Vec<ThemeOption> = []
+    let (match_swatch, match_detail) = if s.vault is .Some(vault) {
+        let root = vault.root().to_owned()
+        let (th, missing) = hematite.obsidian.match_vault(root, s.system_dark)
+        let mode = if th.dark { "Dark" } else { "Light" }
+        let detail = match hematite.obsidian.read_appearance(root) {
+            .Some(ap) if ap.css_theme.len() > 0 && missing is .None => "${ap.css_theme} · $mode",
+            .Some(ap) if ap.css_theme.len() > 0 => "Not found · $mode",
+            .Some(_) => "Obsidian · $mode",
+            .None => "System · $mode",
+        }
+        (th, detail)
+    } else {
+        let th = hematite.theme.Theme.base(s.system_dark)
+        (th, if th.dark { "System · Dark" } else { "System · Light" })
+    }
+    out.push(ThemeOption { group: .Obsidian, choice: .Match, label: "Match Obsidian", detail: match_detail, swatch: match_swatch })
+    if s.vault is .Some(vault) {
+        for inst in hematite.obsidian.discover(vault.root().to_owned()) {
+            if inst.has_dark {
+                out.push(ThemeOption {
+                    group: .Vault
+                    choice: .Vault { folder: inst.folder.clone(), darkness: .Dark }
+                    label: inst.name.clone()
+                    detail: "Dark"
+                    swatch: inst.dark.clone()
+                })
+            }
+            if inst.has_light {
+                out.push(ThemeOption {
+                    group: .Vault
+                    choice: .Vault { folder: inst.folder.clone(), darkness: .Light }
+                    label: inst.name.clone()
+                    detail: "Light"
+                    swatch: inst.light.clone()
+                })
+            }
+        }
+    }
+    for preset in hematite.theme.Preset.all() {
+        let th = preset.theme()
+        out.push(ThemeOption {
+            group: .Preset
+            choice: .Preset { preset }
+            label: preset.name()
+            detail: if th.dark { "Dark" } else { "Light" }
+            swatch: th
+        })
+    }
+    out
 }
 
 /// Looks at the vault again. The open note takes the file's text when it has no edits of its own.
@@ -380,7 +503,7 @@ priv fn State.answer(mut s: State, prompt: Prompt, picked: Option<hematite.path.
     let .Some(vault) = s.vault.clone() else { return }
     let name = std.text.trim(prompt.name).clone()
     match prompt.ask {
-        .Choose { .. } => {}
+        .Choose { .. } | .Theme { .. } => {}
         .NewNote { folder } => {
             let path = try { folder.note(name)? } catch { why => fail Refused { why: why.message() } }
             try { s.create(path)? } catch { why => fail Refused { why: why.message() } }
@@ -436,7 +559,10 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
             } }
             if picked is .Some(folders) && !folders.is_empty() { s.open_vault(folders[0]) }
         }
-        .DiskChanged => s.load(),
+        .DiskChanged => {
+            s.load()
+            if !(s.choice is .Preset { .. }) { s.apply_theme(s.choice.clone(), true) }
+        }
         .Follow { goes } => s.follow(goes, mut cmds),
         .Toggle { folder } => {
             let path = folder.text().to_owned()
@@ -502,7 +628,49 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
             let .Some(prompt) = std.mem.take(mut s.prompt) else { return }
             try { s.answer(prompt, folder, mut cmds)? } catch { no => s.prompt = .Some(Prompt { trouble: no.why, ..prompt }) }
         }
-        .Cancel => s.prompt = .None,
+        .Cancel => {
+            if std.mem.take(mut s.prompt) is .Some(prompt) && prompt.ask is .Theme { before, .. } {
+                s.theme_options = []
+                s.apply_theme(before, false)
+            }
+        }
+        .OpenThemes => {
+            if s.prompt is .Some(p) && p.ask is .Theme { before, .. } {
+                let saved = before.clone()
+                s.prompt = .None
+                s.theme_options = []
+                s.apply_theme(saved, false)
+                return
+            }
+            let options = s.build_theme_options()
+            let cursor: u64 = 0
+            for i in 0..options.len() {
+                if options[i].choice == s.choice {
+                    cursor = i
+                    break
+                }
+            }
+            s.theme_options = options
+            s.prompt = .Some(Prompt { ask: .Theme { before: s.choice.clone(), cursor } })
+        }
+        .StepTheme { delta } => {
+            let .Some(prompt) = s.prompt else { return }
+            let .Theme { before, cursor } = prompt.ask else { return }
+            if s.theme_options.is_empty() { return }
+            let n = s.theme_options.len()
+            let next = if delta < 0 {
+                if cursor == 0 { n - 1 } else { cursor - 1 }
+            } else {
+                (cursor + 1) % n
+            }
+            s.prompt = .Some(Prompt { ask: .Theme { before: before.clone(), cursor: next } })
+            s.set_theme(s.theme_options[next].swatch.clone())
+        }
+        .PickTheme { choice } => {
+            s.prompt = .None
+            s.theme_options = []
+            s.apply_theme(choice, true)
+        }
         .Dismiss => s.notice = .None,
         .Expire { text } => if s.notice is .Some(n) && n.text == text { s.notice = .None }
         .Copy { .. } | .Paste { .. } => {}

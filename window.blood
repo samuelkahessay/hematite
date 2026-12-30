@@ -7,17 +7,30 @@ priv const LOOK_MS: u64 = 300
 priv const TICK_MS: i64 = 16
 
 /// Whether anything the open vault shows changed since the last look.
-priv fn changed(mut eyes: watch.Watch, vault: hematite.vault.Vault) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+priv fn changed(mut eyes: watch.Watch, vault: hematite.vault.Vault, watch_theme: bool) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let events: Vec<watch.Event> = []
     let missed: Vec<watch.Overflow> = []
     // Losing track of changes is a reason to look at everything again.
     let _ = try { eyes.next_batch(mut events, 0)? } catch { std.sys.IoError { .. } => return true }
     if eyes.take_overflow(mut missed) > 0 { return true }
-    for event in events { if vault.inside(event.path) is .Some(path) && !is_hidden(path) { return true } }
+    for event in events {
+        if vault.inside(event.path) is .Some(path) && (!is_hidden(path) || (watch_theme && is_obsidian_theme(path))) { return true }
+    }
     false
 }
 
 priv fn is_hidden(path: str) -> bool { std.text.starts_with(path, ".") || std.text.contains(path, "/.") }
+
+priv fn is_obsidian_theme(path: str) -> bool {
+    path == ".obsidian/appearance.json" || std.text.starts_with(path, ".obsidian/themes/")
+}
+
+/// Whether macOS is currently in Dark Mode. Called only when following Obsidian's `"system"` setting.
+priv fn system_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { args: ["read", "-g", "AppleInterfaceStyle"], timeout_ns: 1_000_000_000, ..std.sys.command("/usr/bin/defaults") }
+    let out = try { std.sys.Process.run(cmd)? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return false }
+    std.text.trim(out.stdout) == "Dark"
+}
 
 /// macOS hides its system font's italics from apps that ask by name, so these are the nearest match.
 pub fn fonts(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) needs { ui.WindowHost } {
@@ -86,10 +99,20 @@ priv fn place(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>) -> Option<hem
 
 /// Opens `folder`, or what was open last time, and runs until the user quits. The session is
 /// kept in the folder `memory`.
-pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let last = if memory is .Some(at) { hematite.session.Session.load(at) } else { hematite.session.Session {} }
     let s = hematite.app.State.new()
-    if folder is .Some(path) { s.open_vault(path) } else { s.resume(last) }
+    let checked_system = false
+    if last.theme is .Some(.Match) {
+        s.system_dark = system_dark()
+        checked_system = true
+    }
+    if folder is .Some(path) {
+        s.open_vault(path)
+        if last.theme is .Some(choice) { s.apply_theme(choice, s.notice is .None) }
+    } else {
+        s.resume(last)
+    }
     let eyes = watch.Watch.open(watch.Config.new())?
     defer watch.Watch.close(move eyes)
     let watched = ""
@@ -100,13 +123,17 @@ pub fn run(folder: Option<str>, memory: Option<str>) -> u8 needs { ui.WindowHost
     r.set_idle_wait_ms(LOOK_MS)
     while turn(mut r, mut s, last.frame) {
         if place(mut r) is .Some(now) { frame = .Some(now) }
+        if !checked_system && (s.choice is .Match || (s.prompt is .Some(p) && p.ask is .Theme { .. })) {
+            s.set_system_dark(system_dark())
+            checked_system = true
+        }
         let .Some(vault) = s.vault.clone() else { continue }
         if vault.root() != watched {
             // Folders of vaults opened earlier stay watched, and their events are ignored.
             watched = vault.root().to_owned()
             let _ = eyes.attach(watched)
         }
-        if changed(mut eyes, vault) { send(mut r, mut s, .DiskChanged) }
+        if changed(mut eyes, vault, !(s.choice is .Preset { .. })) { send(mut r, mut s, .DiskChanged) }
     }
     if memory is .Some(at) { s.session(frame).store(at)? }
     0

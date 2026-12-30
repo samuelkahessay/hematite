@@ -401,3 +401,38 @@ test "a graph of 600 notes draws every note and every link" {
         assert lost == 0
     }
 }
+
+test "the theme chooser opens by pointer and key, applies choices, and cancels cleanly" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let st = stage([
+            ("Soil.md", "See [[Compost]]."),
+            (".obsidian/themes/Stone/manifest.json", "{\"name\":\"Stone\"}"),
+            (".obsidian/themes/Stone/theme.css", ".theme-light { --background-primary: #f6f4ef; --text-normal: #1f1e1c; }\n"),
+        ])?
+        defer st.temp.close_quiet()
+        assert st.s.theme == hematite.theme.Theme.default()
+
+        // Open by pointer and pick a light preset.
+        st.click("Theme")?
+        assert st.shows("Match Obsidian") && st.shows("From this vault") && st.shows("Stone") && st.shows("Hematite Light")
+        st.click("Hematite Light")?
+        assert st.s.prompt is .None
+        assert !st.s.theme.dark && st.s.choice == .Preset { preset: .HematiteLight }
+
+        // Open by key (⇧⌘T), preview with Down, and cancel with Escape.
+        st.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+        assert st.shows("Presets")
+        st.key(.Down)
+        assert st.s.theme != hematite.theme.Preset.HematiteLight.theme()
+        st.key(.Escape)
+        assert st.s.prompt is .None
+        assert st.s.choice == .Preset { preset: .HematiteLight }
+        assert st.s.theme == hematite.theme.Preset.HematiteLight.theme()
+
+        // Pick a vault theme from the chooser.
+        st.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+        st.click("Stone (Light)")?
+        assert st.s.choice == .Vault { folder: "Stone", darkness: .Light }
+        assert st.s.theme.ground == ui.Color.from_rgb(0xf6f4ef, 1.0)
+    }
+}

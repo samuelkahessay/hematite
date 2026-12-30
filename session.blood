@@ -1,4 +1,4 @@
-/// What the app reopens with: the vault, the note and the window's place.
+/// What the app reopens with: the vault, the note, the theme and the window's place.
 namespace hematite.session
 
 /// The window's frame in points. `y` grows upwards, as macOS counts it.
@@ -15,6 +15,7 @@ pub struct Session {
     pub vault: Option<str> = .None
     pub note: Option<str> = .None
     pub frame: Option<Frame> = .None
+    pub theme: Option<hematite.theme.Choice> = .None
 }
 
 /// The session kept in `folder`. It is a convenience, so a missing or damaged one is empty.

@@ -281,7 +281,7 @@ priv fn strip_comments(s: view str) -> str {
             i += 1
         }
     }
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Collapses ASCII whitespace to single spaces, trims ends, and lowercases ASCII.
@@ -301,12 +301,12 @@ priv fn norm_selector(s: view str) -> str {
             out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
         }
     }
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn classify_selector(raw: view str) -> u8 {
     let clean = strip_comments(raw)
-    let b = std.bytes.of_str(clean.clone())
+    let b = std.bytes.of_str(clean)
     let n = b.len()
     let flags: u8 = 0
     let start: u64 = 0
@@ -361,7 +361,7 @@ priv fn store_var(mut m: Map<str, str>, name: str, val: str) {
 /// Scans `css` in one linear pass and collects `--*` variables from root, body, dark, and light rules.
 pub fn scan_css(css: str) -> Sheet {
     let sheet = Sheet { root: Map.new(), body: Map.new(), dark: Map.new(), light: Map.new(), has_dark: false, has_light: false }
-    let raw = std.bytes.of_str(css.clone())
+    let raw = std.bytes.of_str(css)
     let b = raw.view_of()
     let n = b.len()
     let i: u64 = 0
@@ -531,7 +531,7 @@ priv fn find_top_comma(b: [u8], start: u64, end: u64) -> Option<u64> {
 /// Expands all `var(--name)` and `var(--name, fallback)` calls, guarding cycles and size.
 priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, depth: u64) -> Option<str> {
     if depth > MAX_VAR_DEPTH || expr.len() > MAX_EXPR_LEN { return .None }
-    let raw = std.bytes.of_str(expr.clone())
+    let raw = std.bytes.of_str(expr)
     let b = raw.view_of()
     let n = b.len()
     let out = std.bytes.Bytes.with_capacity(n)
@@ -550,7 +550,7 @@ priv fn expand_vars(vars: Map<str, str>, expr: str, mut visiting: Vec<str>, dept
             } else if vars.get_view(name) is .Some(val) {
                 visiting.push(name.clone())
                 let exp = expand_vars(vars, val.to_owned(), mut visiting, depth + 1)
-                let _ = try visiting.pop()
+                visiting.truncate(visiting.len() - 1)
                 exp
             } else { .None }
             let piece = match resolved {
@@ -706,7 +706,7 @@ priv fn Calc.factor(mut p: Calc) -> Option<NumVal> {
 }
 
 priv fn eval_number(text: str) -> Option<NumVal> {
-    let p = Calc { text: text.clone(), b: std.bytes.of_str(text.clone()), at: 0, depth: 0 }
+    let p = Calc { text: text.clone(), b: std.bytes.of_str(text), at: 0, depth: 0 }
     let .Some(v) = p.expr() else { return .None }
     p.skip()
     if p.at != p.b.len() { return .None }
@@ -746,7 +746,7 @@ priv fn parse_hex(s: str) -> Option<ui.Color> {
 
 /// Splits function arguments separated either by `,` or by whitespace and optional `/`.
 priv fn split_color_args(inner: str) -> Option<Vec<str>> {
-    let raw = std.bytes.of_str(inner.clone())
+    let raw = std.bytes.of_str(inner)
     let b = raw.view_of()
     let n = b.len()
     if find_top_comma(b, 0, n) is .Some(_) {
@@ -885,7 +885,7 @@ priv fn parse_hsl_fn(inner: str) -> Option<ui.Color> {
 
 priv fn parse_mix_part(part: str, depth: u64) -> Option<(ui.Color, Option<f64>)> {
     let trimmed = std.text.trim(part).clone()
-    let raw = std.bytes.of_str(trimmed.clone())
+    let raw = std.bytes.of_str(trimmed)
     let b = raw.view_of()
     // Find a trailing percentage token at paren depth 0.
     let n = b.len()
@@ -965,7 +965,7 @@ pub fn parse_color(expr: str, depth: u64 = 0) -> Option<ui.Color> {
     let lower = std.text.ascii_lower_str(s)
     if named_color(lower) is .Some(c) { return .Some(c) }
     if !std.text.ends_with(s, ")") { return .None }
-    let raw = std.bytes.of_str(s.clone())
+    let raw = std.bytes.of_str(s)
     let b = raw.view_of()
     let open: u64 = 0
     while open < b.len() && b[open] != '(' { open += 1 }

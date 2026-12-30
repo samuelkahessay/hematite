@@ -14,7 +14,7 @@ pub fn draw(s: hematite.app.State, mut v: ui.View<hematite.app.Msg>) {
                 v.col("middle", ui.Box { w: .Fill, h: .Fill }) { mut v => middle(mut v, s, w - hematite.look.SIDEBAR_W - panel, h, t) }
                 if panel > 0.0 { links_panel(mut v, s, t) }
             }
-        } else { welcome(mut v, t) }
+        } else { welcome(mut v, s, t) }
         if s.notice is .Some(notice) { toast(mut v, notice, t) }
         if s.prompt is .Some(prompt) { question(mut v, s, prompt, t) }
     }
@@ -23,6 +23,7 @@ pub fn draw(s: hematite.app.State, mut v: ui.View<hematite.app.Msg>) {
 priv fn shortcuts(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, .PickFolder)
+    v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .OpenThemes)
     if s.vault is .None { return }
     v.key(.Char { ch: 'n' }, cmd, .Ask { ask: .NewNote { folder: s.here() } })
     v.key(.Char { ch: 'e' }, cmd, .ToggleMode)
@@ -76,13 +77,18 @@ priv fn icon_button(mut v: ui.View<hematite.app.Msg>, key: str, name: str, symbo
     }
 }
 
-priv fn welcome(mut v: ui.View<hematite.app.Msg>, t: hematite.theme.Theme) {
-    v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-        styled(mut v, "name", "hematite", t.accent, 34.0, ui.FACE_SEMIBOLD)
-        styled(mut v, "what", "Open a folder of Markdown notes to read, write and link them.", t.soft, 15.0)
-        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-        button(mut v, "open", "Open folder", true, t, .PickFolder)
-        styled(mut v, "keys", "⇧⌘O", t.faint, 12.0)
+priv fn welcome(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, t: hematite.theme.Theme) {
+    v.stack("welcome", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+            styled(mut v, "name", "hematite", t.accent, 34.0, ui.FACE_SEMIBOLD)
+            styled(mut v, "what", "Open a folder of Markdown notes to read, write and link them.", t.soft, 15.0)
+            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            button(mut v, "open", "Open folder", true, t, .PickFolder)
+            styled(mut v, "keys", "⇧⌘O", t.faint, 12.0)
+        }
+        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: hematite.look.HEADER_H }, align: .Center, justify: .End, pad: ui.Insets { right: 12.0 } }) { mut v =>
+            icon_button(mut v, "theme", "Theme", "paintpalette", s.prompt is .Some(p) && p.ask is .Theme { .. }, t, .OpenThemes)
+        }
     }
 }
 
@@ -202,7 +208,7 @@ priv fn header(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, 
             if s.screen is .Graph { styled(mut v, "name", "Graph", t.text, 13.0, ui.FACE_SEMIBOLD) }
             else if s.doc is .Some(doc) {
                 // The name takes what it needs, and the folders share what is left.
-                let room = w - 200.0
+                let room = w - 232.0
                 let title = fitted(mut v, doc.path.title().to_owned(), room, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
                 let left = room - v.measure_text(title, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
                 if !doc.path.folder().is_root() && left > 40.0 { one_line(mut v, "folder", "${std.text.replace(doc.path.folder().text().to_owned(), "/", " / ")} /", left, t.soft) }
@@ -218,6 +224,7 @@ priv fn header(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, 
             icon_button(mut v, "more", "Note actions", "ellipsis", false, t, .Ask { ask: .Choose { item, x: edge, y: hematite.look.HEADER_H - 6.0 } })
         }
         icon_button(mut v, "graph", "Graph", "point.3.connected.trianglepath.dotted", s.screen is .Graph, t, .ToggleGraph)
+        icon_button(mut v, "theme", "Theme", "paintpalette", s.prompt is .Some(p) && p.ask is .Theme { .. }, t, .OpenThemes)
     }
 }
 
@@ -302,6 +309,7 @@ priv fn question(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, prompt
         v.button_box("away", "Cancel", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()) }), .Cancel)
         v.decorative()
         if prompt.ask is .Choose { item, x, y } { return actions(mut v, item, x, y, t) }
+        if prompt.ask is .Theme { cursor, .. } { return theme_chooser(mut v, s, cursor, t) }
         if !(prompt.ask is .Move { .. }) { v.key(.Enter, ui.Mods {}, .Answer { folder: .None }) }
         v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 120.0 } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: CARD_W }, gap: 12.0, style: v.style(card_style(t)), pad: ui.Insets.all(18.0) }) { mut v =>
@@ -336,7 +344,7 @@ priv fn card_style(t: hematite.theme.Theme) -> ui.Style {
 /// A question's title and the label of its button. A move has none: picking a folder answers it.
 priv fn wording(ask: hematite.app.Ask) -> (str, str) {
     match ask {
-        .Choose { .. } => ("", ""),
+        .Choose { .. } | .Theme { .. } => ("", ""),
         .NewNote { folder } => (if folder.is_root() { "New note" } else { "New note in “${folder.name()}”" }, "Create"),
         .NewFolder { folder } => (if folder.is_root() { "New folder" } else { "New folder in “${folder.name()}”" }, "Create"),
         .Rename { item } => ("Rename “${item.title()}”", "Rename"),
@@ -384,6 +392,84 @@ priv fn actions(mut v: ui.View<hematite.app.Msg>, item: hematite.path.Item, x: f
             menu_row(mut v, "rename", "Rename", MENU_W - 10.0, t.text, t, .Ask { ask: .Rename { item: item.clone() } })
             menu_row(mut v, "move", "Move to…", MENU_W - 10.0, t.text, t, .Ask { ask: .Move { item: item.clone() } })
             menu_row(mut v, "delete", "Delete", MENU_W - 10.0, t.danger, t, .Ask { ask: .Delete { item: item.clone() } })
+        }
+    }
+}
+
+priv const THEME_CARD_W: f32 = 430.0
+
+priv fn theme_chooser(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, cursor: u64, t: hematite.theme.Theme) {
+    v.key(.Up, ui.Mods {}, .StepTheme { delta: -1 })
+    v.key(.Down, ui.Mods {}, .StepTheme { delta: 1 })
+    if cursor < s.theme_options.len() {
+        v.key(.Enter, ui.Mods {}, .PickTheme { choice: s.theme_options[cursor].choice.clone() })
+    }
+    v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 84.0 } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: THEME_CARD_W }, gap: 10.0, style: v.style(card_style(t)), pad: ui.Insets.all(18.0) }) { mut v =>
+            v.describe_dialog()
+            v.describe_label("Theme")
+            v.row("head", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                styled(mut v, "title", "Theme", t.text, 14.0, ui.FACE_SEMIBOLD)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                styled(mut v, "keys", "⇧⌘T", t.faint, 12.0)
+            }
+            v.scroll("themes", ui.Box { w: .Fill, max_h: 440.0 }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    for i in 0..s.theme_options.len() {
+                        let opt = s.theme_options[i]
+                        if i > 0 && opt.group != s.theme_options[i - 1].group {
+                            let heading = match opt.group {
+                                .Obsidian => "",
+                                .Vault => "From this vault",
+                                .Preset => "Presets",
+                            }
+                            if heading.len() > 0 {
+                                v.row("grp$i", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 10.0, bottom: 3.0 } }) { mut v =>
+                                    styled(mut v, "text", heading, t.faint, 11.0, ui.FACE_SEMIBOLD)
+                                }
+                            }
+                        }
+                        theme_row(mut v, i, opt, opt.choice == s.choice, i == cursor, t)
+                    }
+                }
+            }
+            v.row("buttons", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+                button(mut v, "cancel", "Cancel", false, t, .Cancel)
+            }
+        }
+    }
+}
+
+priv fn theme_row(mut v: ui.View<hematite.app.Msg>, i: u64, opt: hematite.app.ThemeOption, active: bool, focused: bool, t: hematite.theme.Theme) {
+    let bg = if focused { t.raised } else { ui.Color.clear() }
+    let border = if focused { Option.Some(t.line) } else { Option<ui.Color>.None }
+    let style = ui.Style { bg: .Some(bg), hover_bg: .Some(t.raised), border, border_w: if focused { 1.0 } else { 0.0 }, radius: 6.0 }
+    let a11y_name = if opt.group is .Vault { "${opt.label} (${opt.detail})" } else { opt.label.clone() }
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(style) }) { mut v =>
+        v.on_click(.PickTheme { choice: opt.choice.clone() })
+        v.describe_label(a11y_name)
+        if active { v.describe(ui.SELECTED, "") }
+        swatch_chip(mut v, opt.swatch)
+        one_line(mut v, "name", opt.label, 210.0, t.text, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        styled(mut v, "detail", opt.detail, t.faint, 11.5)
+        v.row("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if active { v.system_symbol("check", "checkmark", 13.0, 11.0, 2, .Color { color: t.accent }) }
+        }
+    }
+}
+
+/// A miniature colour sample showing ground, sidebar, border, text, accent and missing link.
+priv fn swatch_chip(mut v: ui.View<hematite.app.Msg>, sw: hematite.theme.Theme) {
+    let frame = v.style(ui.Style { bg: .Some(sw.ground), border: .Some(sw.line), border_w: 1.0, radius: 4.0, clip_children: true })
+    v.row("swatch", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 20.0 }, style: frame }) { mut v =>
+        v.decorative()
+        v.rect("side", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(sw.side) }) })
+        v.row("dots", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+            v.rect("text", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(sw.text), radius: 3.0 }) })
+            v.rect("accent", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(sw.accent), radius: 3.0 }) })
+            v.rect("missing", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(sw.missing), radius: 3.0 }) })
         }
     }
 }

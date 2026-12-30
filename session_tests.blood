@@ -6,11 +6,27 @@ test "a session comes back as it was stored" {
         defer temp.close_quiet()
         let folder = temp.join("not/there yet")?
         assert Session.load(folder) == Session {}
-        let s = Session { vault: .Some("/a “b”/c"), note: .Some("d/é.md"), frame: .Some(Frame { x: -3444.0, y: 982.5, w: 1200.0, h: 780.0 }) }
+        let s = Session {
+            vault: .Some("/a “b”/c")
+            note: .Some("d/é.md")
+            frame: .Some(Frame { x: -3444.0, y: 982.5, w: 1200.0, h: 780.0 })
+            theme: .Some(.Vault { folder: "Minimal", darkness: .Light })
+        }
         s.store(folder)?
         assert Session.load(folder) == s
+        Session { theme: .Some(.Match) }.store(folder)?
+        assert Session.load(folder) == Session { theme: .Some(.Match) }
         Session {}.store(folder)?
         assert Session.load(folder) == Session {}
+    }
+}
+
+test "a session without a theme field still loads cleanly" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hematite")?
+        defer temp.close_quiet()
+        std.sys.Fs.write_atomic(temp.join("session.json")?, "{\"vault\":\"/notes\",\"note\":\"Home.md\"}")?
+        assert Session.load(temp.path()) == Session { vault: .Some("/notes"), note: .Some("Home.md") }
     }
 }
 
