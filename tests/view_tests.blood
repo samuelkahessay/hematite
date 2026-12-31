@@ -436,3 +436,53 @@ test "the theme chooser opens by pointer and key, applies choices, and cancels c
         assert st.s.theme.ground == ui.Color.from_rgb(0xf6f4ef, 1.0)
     }
 }
+
+/// Whether all of `name` is inside `room`.
+priv fn Stage.within(st: Stage, name: str, room: ui.Rect) -> bool fails { Unseen } {
+    let r = st.find(name)?
+    r.y >= room.y && r.y + r.h <= room.y + room.h
+}
+
+test "in the shortest window the lists leave room for the buttons under them" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
+        let files = [("Folder ${100 + i}/Note $i.md", "Text.\n") for i in 0..40]
+        let st = stage(files)?
+        defer st.temp.close_quiet()
+        let window = ui.Rect { x: 0.0, y: 0.0, w: 640.0, h: 420.0 }
+        st.input(.Resize { width: window.w, height: window.h })
+
+        st.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+        assert st.within("Theme", window)? && st.within("Cancel", window)?
+        st.click("Cancel")?
+        assert st.s.prompt is .None
+
+        st.right_click("Folder Folder 100")?
+        st.click("Move to…")?
+        assert st.within("Folder 101", window)? && st.within("Cancel", window)?
+        st.click("Cancel")?
+        assert st.s.prompt is .None
+    }
+}
+
+test "the arrow keys keep the highlighted theme in view" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.desktop.Host.Memory } {
+        let st = stage([("Soil.md", "Clay.\n")])?
+        defer st.temp.close_quiet()
+        for height in [420.0f32, 780.0] {
+            st.input(.Resize { width: 900.0, height })
+            st.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+            for step in 0..2 * st.s.theme_options.len() {
+                // Down through the whole list and round to the top, then back up.
+                st.key(if step < st.s.theme_options.len() { .Down } else { .Up })
+                assert arrive(mut st.w, st.s)
+                st.draw()
+                let .Some(prompt) = st.s.prompt else { fail Unseen { name: "the question" } }
+                let .Theme { cursor, .. } = prompt.ask else { fail Unseen { name: "the theme list" } }
+                let list = ui.key("root").child("prompt").child("frame").child("card").child("themes")
+                let .Some(room) = st.w.rect_of(list) else { fail Unseen { name: "the rows" } }
+                assert st.within(st.s.theme_options[cursor].label, room)?
+            }
+            st.key(.Escape)
+        }
+    }
+}

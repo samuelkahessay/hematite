@@ -79,7 +79,7 @@ pub fn turn(mut r: ui.app.Runner<ui.app.Main, hematite.app.Msg>, mut s: hematite
         { _, s, mut v => hematite.view.draw(s, mut v) },
         { mut s, move msg, mut cmds => update(mut s, msg, mut cmds, host) },
     )
-    if going && s.heading.len > 0 && arrived(mut r, s) { send(mut r, mut s, .Arrived) }
+    if going && (s.heading.len > 0 || s.seek_theme) && arrived(mut r, s) { send(mut r, mut s, .Arrived) }
     going
 }
 

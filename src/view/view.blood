@@ -184,9 +184,33 @@ priv fn middle(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, w: f32, 
 /// The key holds the path, so each note keeps its own place.
 priv fn page_key(path: hematite.path.NotePath) -> str { "page ${path.text()}" }
 
-/// Scrolls the page to the heading a followed link asked for. Returns false while the page has
-/// not been laid out yet.
+/// Scrolls to the heading a followed link asked for, and to the highlighted theme. Returns false
+/// while either has not been laid out yet.
 pub fn arrive(mut w: ui.Scene<hematite.app.Msg>, s: hematite.app.State) -> bool {
+    let at_heading = seek_heading(mut w, s)
+    seek_theme(mut w, s) && at_heading
+}
+
+priv fn seek_theme(mut w: ui.Scene<hematite.app.Msg>, s: hematite.app.State) -> bool {
+    if !s.seek_theme { return true }
+    let .Some(prompt) = s.prompt else { return true }
+    let .Theme { cursor, .. } = prompt.ask else { return true }
+    let themes = ui.key("root").child("prompt").child("frame").child("card").child("themes")
+    let list = themes.child("list")
+    let .Some(view) = w.rect_of(themes) else { return false }
+    let .Some(all) = w.rect_of(list) else { return false }
+    let .Some(row) = w.rect_of(ui.Id.index(list, cursor)) else { return false }
+    let above = row.y - ROW_GAP - view.y
+    let below = row.y + row.h + ROW_GAP - view.y - view.h
+    let by = if above < 0.0 { above } else { std.f32.max(below, 0.0) }
+    if by != 0.0 && w.eph.scroll_by(themes, by, std.f32.max(all.h - view.h, 0.0), w.now_ns) { w.invalidate() }
+    true
+}
+
+/// How much of the list shows past the highlighted theme.
+priv const ROW_GAP: f32 = 12.0
+
+priv fn seek_heading(mut w: ui.Scene<hematite.app.Msg>, s: hematite.app.State) -> bool {
     let .Some(doc) = s.doc else { return true }
     let .Some(block) = hematite.page.heading_at(s.page, s.heading) else { return true }
     let page = ui.key("root").child("body").child("middle").child(page_key(doc.path))
@@ -326,7 +350,7 @@ priv fn question(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, prompt
                 v.describe_label(title)
                 styled(mut v, "title", title, t.text, 14.0, ui.FACE_SEMIBOLD)
                 match prompt.ask {
-                    .Move { item } => places(mut v, s.folders, item, t),
+                    .Move { item } => places(mut v, s.folders, item, if prompt.trouble.len > 0 { MOVE_AROUND + TROUBLE_H } else { MOVE_AROUND }, t),
                     .Delete { .. } => styled(mut v, "about", "It moves to the .trash folder in this vault, where you can get it back.", t.soft),
                     _ => {
                         let field = v.style(ui.Style { bg: .Some(t.ground), border: .Some(t.line), border_w: 1.0, radius: 6.0, color: .Some(t.text), caret_ink: .Some(t.accent) })
@@ -344,6 +368,15 @@ priv fn question(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, prompt
 }
 
 priv const CARD_W: f32 = 400.0
+/// What a dialog with a list needs besides the list: the space above it, its own title and
+/// buttons, and a margin below.
+priv const MOVE_AROUND: f32 = 240.0
+priv const THEME_AROUND: f32 = 186.0
+/// Two lines about what went wrong.
+priv const TROUBLE_H: f32 = 46.0
+
+/// The height of a list that would like `most`, when the rest of its dialog takes `around`.
+priv fn list_height(mut v: ui.View<hematite.app.Msg>, most: f32, around: f32) -> f32 { std.f32.min(most, v.height() - around) }
 
 priv fn card_style(t: hematite.theme.Theme) -> ui.Style {
     ui.Style { bg: .Some(t.side), radius: 10.0, border: .Some(t.line), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.45 } else { 0.18 } }
@@ -361,12 +394,12 @@ priv fn wording(ask: hematite.app.Ask) -> (str, str) {
     }
 }
 
-/// The folders `item` can move into.
-priv fn places(mut v: ui.View<hematite.app.Msg>, folders: Vec<hematite.path.FolderPath>, item: hematite.path.Item, t: hematite.theme.Theme) {
+/// The folders `item` can move into. `around` is the height the rest of the dialog takes.
+priv fn places(mut v: ui.View<hematite.app.Msg>, folders: Vec<hematite.path.FolderPath>, item: hematite.path.Item, around: f32, t: hematite.theme.Theme) {
     let names = [f.text().to_owned() for f in folders if f != item.parent() && !(item is .Folder { path } && (f == path || path.holds(f.text().to_owned())))]
     names.sort()
     if names.is_empty() { return styled(mut v, "none", "There is no other folder to move it to.", t.soft) }
-    v.scroll("places", ui.Box { w: .Fill, max_h: 300.0 }) { mut v =>
+    v.scroll("places", ui.Box { w: .Fill, max_h: list_height(mut v, 300.0, around) }) { mut v =>
         for i in 0..names.len() {
             let folder = try { hematite.path.FolderPath.parse(names[i])? } catch { why => {
                 let _ = why
@@ -421,7 +454,7 @@ priv fn theme_chooser(mut v: ui.View<hematite.app.Msg>, s: hematite.app.State, c
                 v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                 styled(mut v, "keys", "⇧⌘T", t.faint, 12.0)
             }
-            v.scroll("themes", ui.Box { w: .Fill, max_h: 464.0 }) { mut v =>
+            v.scroll("themes", ui.Box { w: .Fill, max_h: list_height(mut v, 464.0, THEME_AROUND) }) { mut v =>
                 v.col("list", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
                     for i in 0..s.theme_options.len() {
                         let opt = s.theme_options[i]

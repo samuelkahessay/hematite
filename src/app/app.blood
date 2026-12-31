@@ -104,6 +104,8 @@ pub struct State {
     pub page: Vec<hematite.page.Block> = []
     /// The heading a followed link asked for, until the page has scrolled to it.
     pub heading: str = ""
+    /// Set when the highlighted theme may be out of view, until the list has scrolled to it.
+    pub seek_theme: bool = false
     pub mode: Mode = .Read
     pub screen: Screen = .Note
     pub whole: hematite.graph.Pane
@@ -730,7 +732,10 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
             s.read_texts()
             s.rev += 1
         }
-        .Arrived => s.heading = "",
+        .Arrived => {
+            s.heading = ""
+            s.seek_theme = false
+        }
         .Ask { ask } => {
             let name = if ask is .Rename { item } { item.title() } else { "" }
             if s.vault is .None { return }
@@ -766,6 +771,7 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
             }
             s.theme_options = options
             s.prompt = .Some(Prompt { ask: .Theme { before: s.choice.clone(), cursor } })
+            s.seek_theme = true
         }
         .StepTheme { delta } => {
             let .Some(prompt) = s.prompt else { return }
@@ -778,6 +784,7 @@ priv fn State.receive(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs
                 (cursor + 1) % n
             }
             s.prompt = .Some(Prompt { ask: .Theme { before: before.clone(), cursor: next } })
+            s.seek_theme = true
             s.set_theme(s.theme_options[next].swatch.clone())
         }
         .PickTheme { choice } => {
