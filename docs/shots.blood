@@ -152,10 +152,10 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fail
         st.shoot("14-light-reading")?
 
         st.send(.ToggleMode)
-        st.send(.Edit { op: .Select { anchor: 82, caret: 96 }, top: 0.0 })
+        st.send(.Edit { op: .Select { anchor: 87, caret: 105 }, top: 0.0 })
         st.shoot("15-light-editor")?
 
-        st.send(.Edit { op: .Insert { text: "My own words" }, top: 0.0 })
+        st.send(.Edit { op: .Insert { text: "what the slugs left" }, top: 0.0 })
         std.sys.Fs.write_atomic("$vault/Garden log.md", "Written by another program.\n")?
         st.send(.DiskChanged)
         st.shoot("19-light-conflict")?
@@ -181,10 +181,10 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fail
         st.send(open("Garden log.md")?)
 
         st.send(.ToggleMode)
-        st.send(.Edit { op: .Select { anchor: 82, caret: 96 }, top: 0.0 })
+        st.send(.Edit { op: .Select { anchor: 87, caret: 105 }, top: 0.0 })
         st.shoot("3-editor")?
 
-        st.send(.Edit { op: .Insert { text: "My own words" }, top: 0.0 })
+        st.send(.Edit { op: .Insert { text: "what the slugs left" }, top: 0.0 })
         std.sys.Fs.write_atomic("$vault/Garden log.md", "Written by another program.\n")?
         st.send(.DiskChanged)
         st.shoot("4-conflict")?

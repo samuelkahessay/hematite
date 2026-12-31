@@ -1,0 +1,318 @@
+/// Plays a scene in the real interface, off screen, and writes down everything the app draws.
+/// `docs/demo.py` runs this and turns what it prints into the animation at the top of the README.
+namespace hematite.demo
+
+/// Notes by folder: a name, then the notes it links to.
+priv const VAULT: str = r"
+/: Garden log > Spring plan, Beds, Vegetables, Fruit, Year, Pests, Shed
+/: Compost > Soil, Worm bin
+Beds: Beds > North bed, Wall bed, Long bed, Greenhouse, Cold frame, Fruit cage, Orchard, Herb spiral
+Beds: North bed > Leeks
+Beds: Wall bed > Tomatoes
+Beds: Long bed > Potatoes
+Beds: Greenhouse > Cucumbers
+Beds: Cold frame > Lettuce
+Beds: Fruit cage > Raspberries
+Beds: Orchard > Apples
+Beds: Herb spiral > Herbs
+Crops: Vegetables > Broad beans, Runner beans, Peas, Tomatoes, Potatoes, Garlic, Onions, Leeks, Kale, Chard, Beetroot, Carrots, Courgettes, Squash, Cucumbers, Lettuce, Radishes
+Crops: Fruit > Rhubarb, Strawberries, Raspberries, Gooseberries, Apples, Pears, Quince
+Crops: Herbs > Basil, Thyme, Mint, Sage, Parsley, Chives
+Kitchen: Recipes > Ratatouille, Bean stew, Leek soup, Quince jelly, Chutney, Pesto, Kale crisps, Crumble, Borscht, Tomato sauce, Pickles, Jam, Mint tea, Pumpkin pie
+Kitchen: Ratatouille > Courgettes
+Kitchen: Bean stew > Broad beans
+Kitchen: Quince jelly > Quince
+Kitchen: Pesto > Basil
+Kitchen: Crumble > Rhubarb
+Kitchen: Borscht > Beetroot
+Kitchen: Mint tea > Mint
+Pests: Pests > Slugs, Aphids, Blackfly, Blight, Cabbage white, Pigeons, Leek moth, Carrot fly
+Pests: Carrot fly > Carrots
+People: People > Ines, Tomas, Grandad, Mei, Joan, Seed library
+People: Ines > Spring plan
+People: Joan > Jam
+People: Tomas > Worm bin
+Shed: Shed > Trellis, Fleece, Cloches, Water butt, Hose, Wheelbarrow
+Soil: Soil > Leaf mould, Comfrey feed, Seaweed feed, Mulch, Clay
+Year: Year > January, February, March, April, May, June, July, August, September, October, November, December
+Year: March > Spring plan
+Year: Last frost > April
+Year: First frost > October
+"
+
+/// The note the scene opens, and then adds a line to.
+priv const PLAN: str = r"# Spring plan
+
+Broad beans go in the [[Wall bed]] this year,
+right after the [[Last frost]]. Ask [[Ines]] for
+the trellis jig.
+
+## First jobs
+
+- [x] Mend the hose
+- [ ] Sow the [[Broad beans]]
+"
+priv const TYPED: str = "- [ ] Spread the [[Compost]]"
+
+/// How the notes that link to the plan mention it, which shows beside it.
+priv fn mention(name: str) -> str {
+    match name {
+        "Ines" => "Has the jig for the",
+        "March" => "Time to open the",
+        _ => "Next year is in the",
+    }
+}
+
+priv fn fill(vault: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$vault/Spring plan.md", PLAN)?
+    let made: Set<str> = Set.new()
+    for line in std.text.lines(VAULT) { if line.len > 0 { made.insert(std.text.split(std.text.split(line, " > ")[0], ": ")[1].clone()) } }
+    for line in std.text.lines(VAULT) {
+        if line.len == 0 { continue }
+        let halves = std.text.split(line, " > ")
+        let place = std.text.split(halves[0], ": ")
+        let (folder, name) = (if place[0] == "/" { vault.clone() } else { "$vault/${place[0]}" }, place[1].clone())
+        let text = "# $name\n"
+        if halves.len() > 1 {
+            for to in std.text.split(halves[1], ", ") { text.push("\n${if to == "Spring plan" { mention(name) } else { "See" }} [[$to]].\n") }
+        }
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/$name.md", text)?
+        // A note that is only named in a list has nothing to say yet.
+        if halves.len() < 2 || place[0] == "/" { continue }
+        for to in std.text.split(halves[1], ", ") {
+            if to != "Spring plan" && made.insert(to.clone()) { std.sys.Fs.write_atomic("$folder/$to.md", "# $to\n")? }
+        }
+    }
+}
+
+/// One step of the app's graph, and so one frame.
+priv const FRAME_MS: f64 = 16.0
+
+priv struct Scene {
+    r: ui.app.Runner<ui.app.Main, hematite.app.Msg>
+    s: hematite.app.State
+    now: f64 = 0.0
+    pointer: hematite.graph.Point
+    out: str = ""
+}
+
+priv const WINDOW: ui.Size = ui.Size { w: 1000.0, h: 650.0 }
+/// The graph fills the window right of the sidebar and below the header.
+priv const LEFT: f32 = hematite.look.SIDEBAR_W
+priv const TOP: f32 = hematite.look.HEADER_H
+
+priv fn update(mut s: hematite.app.State, move msg: hematite.app.Msg, mut cmds: ui.Cmds<hematite.app.Msg>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, ui.desktop.Host } {
+    hematite.app.update(mut s, msg, mut cmds)
+}
+
+/// Applies `msg` and draws. Unlike the app's own window, nothing here moves by itself.
+priv fn Scene.send(mut c: Scene, move msg: hematite.app.Msg) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let _ = c.r.send(mut c.s, ui.app.MAIN, msg, { mut s, move m, mut cmds => update(mut s, m, mut cmds) })
+    c.draw(2)
+}
+
+priv fn Scene.draw(mut c: Scene, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    c.r.invalidate(ui.app.MAIN)
+    for _ in 0..turns {
+        let _ = c.r.next(
+            mut c.s,
+            { _, mut sh => sh.window_with(ui.app.MAIN, "Hematite", ui.app.WindowSpec { kind: .Standard { initial_size: WINDOW, initial_origin: .None, min: .None, close: .Ask }, theme: .Dark }) },
+            { _, s, mut v => hematite.view.draw(s, mut v) },
+            { mut s, move m, mut cmds => update(mut s, m, mut cmds) },
+        )
+    }
+}
+
+/// Writes down the picture as it is, and lets `ms` pass.
+priv fn Scene.keep(mut c: Scene, ms: f64) needs { ui.WindowHost } {
+    c.out.push("F ${c.now} ${c.pointer.x} ${c.pointer.y}\n")
+    c.now += ms
+    let .Some(at) = c.r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = c.r.take_slot(at) else { return }
+    record(slot.sh.core.fb, slot.session.scene.slab.v.decl.bytes, mut c.out)
+    if c.s.screen is .Graph { c.place() }
+    c.r.restore_slot(at, slot)
+}
+
+/// Where every note is, since the app leaves out dots that are out of view.
+priv fn Scene.place(mut c: Scene) {
+    let g = c.s.whole.graph
+    let camera = c.s.whole.view(ROOM)
+    for i in 0..g.nodes.len() {
+        let at = camera.to_view(ROOM, hematite.graph.Point { x: g.x[i], y: g.y[i] })
+        c.out.push("G ${at.x + LEFT} ${at.y + TOP} ${camera.dot(g.nodes[i].degree)}\n")
+    }
+    if c.now <= FRAME_MS { for edge in g.edges { c.out.push("L ${edge.a} ${edge.b}\n") } }
+}
+
+priv fn numbers(mut out: str, v: [f32; 4]) { out.push(" ${v[0]} ${v[1]} ${v[2]} ${v[3]}") }
+
+priv fn said(words: Vec<u8>, from: u32, len: u32) -> str { std.bytes.to_str(words[from.to_u64()..from.to_u64() + len.to_u64()]) ?? "" }
+
+/// One line for each thing drawn: quads, triangles, icons and runs of text.
+priv fn record(fb: ui.engine.FrameBuffers, words: Vec<u8>, mut out: str) {
+    for q in fb.quads {
+        out.push("Q ${q.kind} ${q.flags}")
+        numbers(mut out, std.simd.f32x4.to_array(q.rect))
+        numbers(mut out, std.simd.f32x4.to_array(q.clip))
+        for part in [q.radii, q.border, q.fill, q.second_ink, q.shadow] {
+            let v = std.simd.f16x4.to_array(part)
+            numbers(mut out, [v[0].to_f32(), v[1].to_f32(), v[2].to_f32(), v[3].to_f32()])
+        }
+        out.push("\n")
+    }
+    for t in fb.tris {
+        let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+        let ink = std.simd.f16x4.to_array(t.ink_a)
+        out.push("T ${a[0]} ${a[1]} ${b[0]} ${b[1]} ${c[0]} ${c[1]} ${ink[0].to_f32()} ${ink[1].to_f32()} ${ink[2].to_f32()} ${ink[3].to_f32()}\n")
+    }
+    for i in fb.icons {
+        out.push("I ${i.size_pt()} ${i.weight & 7u8} ${i.kind}")
+        numbers(mut out, std.simd.f32x4.to_array(i.rect))
+        out.push(" ${i.rgba[0]} ${i.rgba[1]} ${i.rgba[2]} ${i.rgba[3]} ${said(words, i.byte_off, i.byte_len)}\n")
+    }
+    for r in fb.runs {
+        out.push("R ${r.size_pt()} ${r.face} ${r.align}")
+        numbers(mut out, std.simd.f32x4.to_array(r.rect))
+        numbers(mut out, std.simd.f32x4.to_array(r.clip))
+        out.push(" ${r.rgba[0]} ${r.rgba[1]} ${r.rgba[2]} ${r.rgba[3]} ${said(words, r.byte_off, r.byte_len)}\n")
+    }
+}
+
+priv fn themes(mut out: str) {
+    for p in hematite.theme.Preset.all() {
+        let t = p.theme()
+        out.push("M ${p.name()}")
+        for c in [t.ground, t.side, t.raised, t.line, t.text, t.soft, t.faint, t.accent, t.on_accent, t.link, t.missing, t.danger, t.node, t.scrim] { out.push(" | ${c.r} ${c.g} ${c.b} ${c.a}") }
+        out.push("\n")
+    }
+}
+
+priv const ROOM: hematite.graph.Size = hematite.graph.Size { w: WINDOW.w - LEFT, h: WINDOW.h - TOP }
+
+/// Where a note's dot is in the window.
+priv fn Scene.dot(c: Scene, path: str) -> hematite.graph.Point fails { hematite.path.PathRefused } {
+    let g = c.s.whole.graph
+    let node = g.find(hematite.path.NotePath.parse(path)?) ?? 0
+    let at = c.s.whole.view(ROOM).to_view(ROOM, hematite.graph.Point { x: g.x[node], y: g.y[node] })
+    hematite.graph.Point { x: at.x + LEFT, y: at.y + TOP }
+}
+
+priv fn Scene.under(c: Scene) -> hematite.graph.Point { hematite.graph.Point { x: c.pointer.x - LEFT, y: c.pointer.y - TOP } }
+
+priv fn Scene.act(mut c: Scene, act: hematite.graph.Act) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    c.send(.Graph { which: .Whole, size: ROOM, act })
+}
+
+/// One frame of the graph.
+priv fn Scene.tick(mut c: Scene) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    c.s.whole.graph.step()
+    c.draw(1)
+    c.keep(FRAME_MS)
+}
+
+/// Shows the keys being pressed.
+priv fn Scene.press(mut c: Scene, keys: str) { c.out.push("K ${c.now} $keys\n") }
+
+priv fn ease(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+
+/// Moves the pointer to `to` over `frames`, while the graph goes on settling.
+priv fn Scene.glide(mut c: Scene, to: hematite.graph.Point, frames: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let from = c.pointer
+    for i in 1..frames + 1 {
+        let k = ease(i.to_f32() / frames.to_f32())
+        c.pointer = hematite.graph.Point { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
+        c.tick()
+    }
+}
+
+priv fn Scene.play(mut c: Scene) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { hematite.path.PathRefused } {
+    // The vault's graph finds its shape.
+    c.press("⌘G Graph")
+    c.send(.ToggleGraph)
+    c.keep(FRAME_MS)
+    for _ in 0..140 { c.tick() }
+
+    // Zoom in on a note, then pull it about.
+    c.glide(c.dot("Beds/Beds.md")?, 45)
+    for _ in 0..30 {
+        c.act(.Zoom { at: c.under(), factor: 1.01 })
+        c.tick()
+    }
+    c.pointer = c.dot("Beds/Beds.md")?
+    c.act(.Point { at: c.under() })
+    for _ in 0..28 { c.tick() }
+    c.act(.Press { at: c.under() })
+    let from = c.pointer
+    for i in 1..111 {
+        let k = ease(i.to_f32() / 110.0)
+        let (sin, cos) = std.f32.sin_cos(k * 6.283_185)
+        c.pointer = hematite.graph.Point { x: from.x - 95.0 * sin, y: from.y - 62.0 * (1.0 - cos) }
+        c.act(.Point { at: c.under() })
+        c.tick()
+    }
+    c.act(.Release)
+    for _ in 0..30 { c.tick() }
+
+    // Click another to read it.
+    c.act(.Leave)
+    c.glide(c.dot("Spring plan.md")?, 40)
+    c.act(.Point { at: c.under() })
+    for _ in 0..18 { c.tick() }
+    c.act(.Press { at: c.under() })
+    c.act(.Release)
+    c.keep(1300.0)
+
+    // Type a link. The app saves, and the graph beside the note takes it in.
+    c.press("⌘E Edit")
+    c.send(.ToggleMode)
+    c.send(.Edit { op: .Go { to: PLAN.len, extend: false, goal: .None }, top: 0.0 })
+    c.keep(500.0)
+    for i in 0..TYPED.len {
+        c.send(.Edit { op: .Type { text: TYPED[i..i + 1].clone() }, top: 0.0 })
+        c.keep(62.0)
+    }
+    c.keep(730.0)
+    c.send(.Save)
+    c.keep(1000.0)
+    c.press("⌘E Read")
+    c.send(.ToggleMode)
+    c.keep(1100.0)
+
+    // Try some themes. The colours are written down apart, so the drawing keeps its own.
+    c.press("⇧⌘T Themes")
+    c.send(.OpenThemes)
+    c.keep(560.0)
+    for _ in 0..5 {
+        c.send(.StepTheme { delta: 1 })
+        if c.s.prompt is .Some(p) && p.ask is .Theme { cursor, .. } { c.out.push("S ${c.now} ${c.s.theme_options[cursor].label}\n") }
+        c.s.theme = hematite.theme.Theme.default()
+        c.s.rev += 1
+        c.draw(2)
+        c.keep(520.0)
+    }
+    c.send(.Cancel)
+    c.out.push("S ${c.now} Hematite Dark\n")
+    c.keep(600.0)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, hematite.path.PathRefused } {
+    let temp = std.r#test.TempDir.with_prefix("hematite-demo")?
+    defer temp.close_quiet()
+    let vault = temp.join("Allotment")?
+    std.sys.Fs.create_dir(vault)?
+    fill(vault)?
+    provide { ui.WindowHost, ui.desktop.Host.Memory, std.tasks.PoolTasks } {
+        let c = Scene { r: ui.app.Runner.open_headless(.Retina2x), s: hematite.app.State.new(), pointer: hematite.graph.Point { x: 905.0, y: 590.0 } }
+        defer c.r.close()
+        hematite.window.fonts(mut c.r)
+        c.r.set_idle_wait_ms(1)
+        c.draw(3)
+        c.s.open_vault(vault)
+        themes(mut c.out)
+        c.play()?
+        c.out.push("E ${c.now}\n")
+        std.sys.Stdio.write_out(c.out)?
+    }
+}
