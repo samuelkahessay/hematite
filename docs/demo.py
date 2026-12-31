@@ -530,9 +530,11 @@ def drawn_pointer():
 
 def drawn_keys():
     out, x, y = [], 120, HEIGHT - 58
-    for t, what in keys:
+    for (t, what), (after, _) in zip(keys, [*keys[1:], (end, "")]):
         chord, _, name = what.partition(" ")
-        fade = [(0, "1"), (1300, "1"), (1600, "0"), (end, "0")] if t == 0 else [(0, "0"), (t - 1, "0"), (t + 90, "1"), (t + 1300, "1"), (t + 1600, "0")]
+        gone = min(t + 1600, after)  # One label at a time.
+        fade = [(t, "1")] if t == 0 else [(0, "0"), (t - 1, "0"), (t + 90, "1")]
+        fade += [(gone - 300, "1"), (gone, "0")]
         cap = 17 * len(chord) + 18
         wide = cap + 9 * len(name) + 24
         left = x - wide / 2
